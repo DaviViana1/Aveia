@@ -1717,7 +1717,7 @@
         const decorrido = () => (acumulado + (estado === 'gravando' ? Date.now() - retomadoEm : 0)) / 1000;
 
         function mostrarDock() {
-            $('pause-btn').classList.toggle('hidden', !emGravacao() || !!gravAuto);
+            $('pause-btn').classList.toggle('hidden', !emGravacao());
             $('pause-icon').className = 'ph-fill text-sm ' + (estado === 'pausado' ? 'ph-play' : 'ph-pause');
             $('pause-btn').title = estado === 'pausado' ? 'Continuar' : 'Pausar';
             $('waveform').classList.toggle('live', estado === 'gravando');
@@ -1852,7 +1852,7 @@
 
         function alternarPausa() {
             $('pause-btn').blur();
-            if (gravAuto) return;   // a captura é do servidor: não há pausa
+            if (gravAuto) return pausarAuto();   // a captura é do servidor: a pausa é pedida a ele
             if (estado === 'gravando') { recorder.pause(); acumulado += Date.now() - retomadoEm; estado = 'pausado'; }
             else if (estado === 'pausado') { recorder.resume(); retomadoEm = Date.now(); estado = 'gravando'; }
             else return;
@@ -2716,12 +2716,12 @@
                 const av = { id: p.sessao, notaId: n.id, seq: 0, bytes: 0, pedacos: 0, falhou: false, semTexto: false, desde: 0, timer: null, consultando: false, cadeia: Promise.resolve(), auto: true };
                 gravAuto = { evento: ev, sessao: p.sessao, notaId: n.id, av, titulo: n.titulo, usuario: (n.auto && n.auto.usuario) || '', parando: false };
                 canaisGravacao = null; durGravada = 0;
-                acumulado = (j.segundos || 0) * 1000; retomadoEm = Date.now(); estado = 'gravando';
+                acumulado = (j.segundos || 0) * 1000; retomadoEm = Date.now(); estado = p.pausado ? 'pausado' : 'gravando';
                 textoAoVivo = { notaId: null, falas: [] };
                 sessaoAoVivo = av; av.timer = setInterval(() => consultarAoVivo(av), 2000); consultarAoVivo(av);
                 clearInterval(timerRec);
                 timerRec = setInterval(() => { if (emGravacao()) $('rec-label').textContent = fmt(decorrido()); }, 250);
-                renderizar(); mostrarCanais('mic + computador'); mostrarDock(); abrirChat();
+                renderizar(); mostrarCanais(p.pausado ? 'Em pausa' : 'mic + computador'); mostrarDock(); abrirChat();
                 aviso('Gravando: ' + n.titulo);
             } catch (e) { console.warn('Não consegui assumir a gravação automática', e); }
             finally { autoTentando = false; }
@@ -2734,6 +2734,12 @@
                 p = await r.json();
             } catch (e) { return; /* servidor fora: mantém o que está na tela */ }
             if (gravAuto) {   // o servidor parou sozinho (silêncio ou limite): vale como se a pessoa tivesse parado
+                if (!gravAuto.parando && !gravAuto.pausando && gravAuto.av && p.estado === 'gravando' && (p.evento_id || p.sessao) === gravAuto.evento
+                    && !!p.pausado !== (estado === 'pausado')) {   // o servidor pausou ou continuou sozinho (espera do computador)
+                    acumulado = (p.segundos || 0) * 1000; retomadoEm = Date.now();
+                    estado = p.pausado ? 'pausado' : 'gravando';
+                    mostrarCanais(p.pausado ? 'Em pausa' : 'mic + computador'); mostrarDock();
+                }
                 if (!gravAuto.parando && gravAuto.av && (p.estado !== 'gravando' || (p.evento_id || p.sessao) !== gravAuto.evento)) pararAuto(p.job || null, true);
                 return;
             }
@@ -2745,6 +2751,27 @@
                 state.atual = n.id; renderizar();
                 pararAuto(p.job, true);
             }
+        }
+
+        // Pausa da gravação automática: o servidor fecha a captura (o arquivo não cresce) e o contador daqui para.
+        async function pausarAuto() {
+            const ga = gravAuto;
+            if (!ga || ga.parando || ga.pausando || (estado !== 'gravando' && estado !== 'pausado')) return;
+            const pausar = estado === 'gravando';
+            ga.pausando = true;
+            try {
+                const r = await fetch('/api/controle/' + (pausar ? 'pausar-tela' : 'continuar-tela'), { method: 'POST' });
+                if (!r.ok) { aviso(pausar ? 'Não consegui pausar' : 'Não consegui continuar', true); return; }
+                aplicarPausaAuto(pausar);
+            } catch (e) { console.warn(e); aviso(pausar ? 'Não consegui pausar' : 'Não consegui continuar', true); }
+            finally { ga.pausando = false; }
+        }
+
+        function aplicarPausaAuto(pausar) {
+            if (pausar && estado === 'gravando') { acumulado += Date.now() - retomadoEm; estado = 'pausado'; }
+            else if (!pausar && estado === 'pausado') { retomadoEm = Date.now(); estado = 'gravando'; }
+            else return;
+            mostrarCanais(pausar ? 'Em pausa' : 'mic + computador'); mostrarDock();
         }
 
         // `doServidor`: a parada partiu do servidor (já há job), então não chama parar-tela.

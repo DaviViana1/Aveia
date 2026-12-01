@@ -7,6 +7,20 @@ segundo plano (job). Se uma página da tela "assumiu" a gravação (`assumir`), 
 resultado final por `saida`; sem página (ou se ela some por 4 min depois da parada) o servidor faz tudo sozinho (reserva).
 Em qualquer caso a pasta `saida/...` sai uma vez só, com o `concluido.flag` por último; depois dela roda `AVEIA_APOS_SAIDA`.
 
+Pausa: `pausar`/`continuar` (manual, pela tela ou pelo script) fecham e reabrem a captura sem encerrar a sessão: o WAV só recebe
+áudio fora da pausa, então duração e transcrição excluem o tempo pausado, e o silêncio não conta em pausa. Se o Windows entra em
+espera (tampa fechada), a captura detecta o salto do relógio, vira pausa "espera" e, na volta, continua sozinha se ainda estiver
+no horário (até `fim_previsto + 30 min`); fora do horário a gravação para com motivo "espera". Falha ao reabrir ou exceção
+inesperada na captura ou no vigia para a gravação (motivos "erro-retomada" e "erro"), nunca em silêncio.
+
+Recuperação: ao lado de cada `AAAAMMDD-HHMMSS-controle.wav` fica `AAAAMMDD-HHMMSS-controle.meta.json` (evento, título,
+participantes, horários). O sufixo é `.meta.json` porque o `.json` do mesmo nome é das falas (`_executar_aovivo` o grava).
+Ao terminar a saída o meta ganha `concluido: true` (o arquivo fica, só marcado). Na subida do app, `recuperar_pendentes`
+processa como um Parar normal (motivo "recuperada") o WAV que tem meta sem `concluido`, sem `descartado` e sem `recuperando`
+(duração menor que 30 s vira `descartado: "curto"`); um WAV sem meta (gravação antiga) é ignorado. O cabeçalho do WAV é
+atualizado durante a gravação (`aovivo.Sessao.anexar_pcm`: o `writeframes` do módulo wave reescreve o cabeçalho a cada chamada e
+o patch com flush a cada ~10 s reforça) e conferido pelo tamanho do arquivo na recuperação.
+
 IA: tudo respeita o interruptor existente (`ia.configurada()`): desligada = nenhuma chamada e `meta.ia = false`.
 Nada aqui envia e-mail ou mensagem; o texto da reunião só é gravado em `saida/` (fora do Git).
 """
@@ -15,6 +29,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import struct
 import subprocess
 import threading
 import time
@@ -25,6 +40,7 @@ from typing import Callable
 import numpy as np
 
 from . import aovivo, captura, ia, saida
+from . import pipeline
 
 SILENCIO_PARADA_S = 600.0            # 10 min seguidos sem som no computador, depois do fim previsto
 LIMITE_APOS_FIM = timedelta(minutes=30)
@@ -32,6 +48,8 @@ VIGIA_S = 5.0
 PAGINA_ABERTA_S = 90.0              # alguma página consultou o painel há menos que isto (aba em segundo plano consulta ~1 vez por minuto)
 DONO_SUMIDO_S = 90.0                # a página dona não consulta há isto: outra página pode assumir
 PAGINA_SUMIU_S = 240.0              # depois da parada, sem consulta há isto: o servidor processa sozinho
+RECUPERAR_MIN_S = 30.0              # gravação interrompida mais curta que isto é descartada em vez de recuperada
+MOTIVOS_PAUSA = ("tela", "manual", "espera")
 
 
 def pasta_controle() -> Path:
@@ -62,6 +80,78 @@ def apagar_arquivo_controle() -> None:
 
 def novo_token() -> str:
     return secrets.token_hex(24)
+
+
+def caminho_meta(wav: Path) -> Path:
+    """`AAAA-controle.wav` -> `AAAA-controle.meta.json` (o `.json` simples do mesmo nome é das falas)."""
+    return Path(wav).with_suffix(".meta.json")
+
+
+def _ler_meta(p: Path) -> dict | None:
+    try:
+        d = json.loads(Path(p).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _gravar_meta(p: Path, dados: dict) -> None:
+    tmp = Path(p).with_name(Path(p).name + ".tmp")
+    tmp.write_text(json.dumps(dados, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def reparar_cabecalho_wav(wav: Path) -> float | None:
+    """Acerta os tamanhos RIFF e data do cabeçalho (44 bytes, estéreo 16 bits, 16 kHz, como o `aovivo.Sessao` grava) pelo
+    tamanho real do arquivo, para ler tudo o que chegou ao disco mesmo que o cabeçalho tenha ficado até ~10 s atrasado.
+    Devolve a duração em segundos, ou None se não for um WAV nesse formato."""
+    try:
+        tam = Path(wav).stat().st_size
+        if tam < 44:
+            return None
+        with open(wav, "r+b") as f:
+            cab = f.read(44)
+            if (cab[0:4], cab[8:12], cab[12:16], cab[36:40]) != (b"RIFF", b"WAVE", b"fmt ", b"data"):
+                return None
+            canais, = struct.unpack("<H", cab[22:24])
+            taxa, = struct.unpack("<I", cab[24:28])
+            bits, = struct.unpack("<H", cab[34:36])
+            if (canais, taxa, bits) != (2, captura.TAXA, 16):
+                return None
+            dados = (tam - 44) // 4 * 4
+            f.seek(4)
+            f.write(struct.pack("<I", 36 + dados))
+            f.seek(40)
+            f.write(struct.pack("<I", dados))
+        return dados / 4 / captura.TAXA
+    except OSError:
+        return None
+
+
+class _SessaoArquivo:
+    """No lugar de `aovivo.Sessao` na recuperação: só há o WAV em disco. `concluir` recusa de propósito: o `_executar`
+    (app._executar_aovivo) cai então na transcrição clássica do arquivo inteiro, com os dois canais."""
+
+    def __init__(self, arquivo: Path, duracao: float) -> None:
+        self.id = "rec-" + secrets.token_hex(6)
+        self.arquivo = Path(arquivo)
+        self.idioma = "pt"
+        self.locutores = None
+        self.canais = pipeline.CANAIS_MIC_SISTEMA
+        self.glossario = ""
+        self.pcm = type("PcmArquivo", (), {"n": int(duracao * captura.TAXA)})()
+
+    def marcar_fim(self, duracao: float = 0.0) -> None:
+        pass
+
+    def concluir(self, *a, **k):
+        raise aovivo.AoVivoIndisponivel("gravação recuperada: transcrição clássica do arquivo")
+
+    def metricas(self) -> dict:
+        return {"duracao_s": self.pcm.n / captura.TAXA}
+
+    def liberar(self) -> None:
+        pass
 
 
 def _participantes(v) -> list[dict]:
@@ -96,6 +186,7 @@ class Controle:
         self._encerrar_vigia = threading.Event()
         self._painel_visto: float | None = None   # última consulta ao painel (qualquer página)
         self._eventos_gravados: set[str] = set()  # evento_id com saída já gravada (nunca duas)
+        self._trava_meta = threading.Lock()       # leitura e escrita do .meta.json ao lado do WAV
 
     # ---- estado ---------------------------------------------------------------------------------------
     def estado(self) -> dict:
@@ -107,7 +198,10 @@ class Controle:
             else:
                 g, est = (self._pos if self._pos else None), "ocioso"
             r = {"estado": est, "evento_id": None, "titulo": None, "inicio": None, "fim_previsto": None, "pasta_saida": None,
-                 "sessao": None, "job": None, "assumida": False, "pagina_aberta": self.pagina_aberta()}
+                 "sessao": None, "job": None, "assumida": False, "pagina_aberta": self.pagina_aberta(),
+                 "pausado": est == "gravando" and bool(g["pausado"]), "motivo_pausa": None}
+            if r["pausado"]:
+                r["motivo_pausa"] = g["motivo_pausa"]
             if g is not None and est != "ocioso":
                 r.update(evento_id=g["evento_id"], titulo=g["titulo"], inicio=g["inicio"].isoformat(timespec="seconds"),
                          fim_previsto=g["fim_previsto"].isoformat(timespec="seconds"), pasta_saida=str(g["pasta"]),
@@ -136,10 +230,20 @@ class Controle:
         e = self.estado()
         seg = 0
         if e["estado"] != "ocioso" and e["inicio"]:
-            seg = max(0, int((self._agora() - datetime.fromisoformat(e["inicio"])).total_seconds()))
+            with self._trava:
+                g = self._atual if e["estado"] == "gravando" else self._pos
+                seg = self._segundos(g) if g is not None else 0
         return {"estado": e["estado"], "titulo": e["titulo"], "inicio": e["inicio"], "fim_previsto": e["fim_previsto"], "segundos": seg,
                 "evento_id": e["evento_id"], "sessao": e["sessao"], "job": e["job"], "assumida": e["assumida"],
-                "minha": minha and e["estado"] != "ocioso"}
+                "minha": minha and e["estado"] != "ocioso", "pausado": e["pausado"], "motivo_pausa": e["motivo_pausa"]}
+
+    def _segundos(self, g: dict) -> int:
+        """Tempo gravado até agora: desde o início, menos o tempo pausado (o contador da tela não avança em pausa)."""
+        agora = self._agora()
+        pausa = float(g.get("pausa_total_s") or 0.0)
+        if g.get("pausado") and g.get("pausa_desde") is not None:
+            pausa += (agora - g["pausa_desde"]).total_seconds()
+        return max(0, int((agora - g["inicio"]).total_seconds() - pausa))
 
     def _tela_gravando(self) -> bool:
         """Há gravação manual do navegador (sessão ao vivo que não é a captura do servidor)?"""
@@ -174,24 +278,112 @@ class Controle:
                  "usuario": str(dados.get("usuario") or os.environ.get("AVEIA_NOME_USUARIO") or "").strip(),
                  "inicio": agora, "fim_previsto": fim, "pasta": pasta, "sessao": sessao, "captura": None,
                  "silencio_s": 0.0, "parando": False, "assumida_por": None, "pagina_vista": 0.0, "t_parada": 0.0,
-                 "saida_feita": False, "trava_saida": threading.Lock(), "falas": None}
+                 "saida_feita": False, "trava_saida": threading.Lock(), "falas": None,
+                 "pausado": False, "motivo_pausa": "", "pausa_desde": None, "pausa_total_s": 0.0, "ultimo_bloco": None}
+            meta_arq = caminho_meta(arquivo)
+            try:   # o que a recuperação precisa para gerar a nota se o processo morrer no meio da gravação
+                with self._trava_meta:
+                    _gravar_meta(meta_arq, {"evento_id": g["evento_id"], "titulo": titulo, "participantes": g["participantes"],
+                                            "fim_previsto": fim.isoformat(timespec="seconds"),
+                                            "inicio": agora.isoformat(timespec="seconds"), "usuario": g["usuario"]})
+            except OSError as e:
+                print(f"[controle] não gravou o meta da recuperação: {e}", flush=True)
             try:
                 g["captura"] = self._fabrica(lambda pcm, rms_d, rms_e, _g=g: self._ao_bloco(_g, pcm, rms_d))
+                g["captura"].ao_espera = lambda salto, _g=g: self._ao_espera(_g, salto)
+                g["captura"].ao_erro = lambda motivo, e, _g=g: self._ao_erro_captura(_g, motivo, e)
                 g["captura"].iniciar()
             except Exception as e:  # noqa: BLE001
                 self._ger.remover(sessao.id)
                 sessao.apagar()
+                meta_arq.unlink(missing_ok=True)
                 return 500, {"ok": False, "motivo": "captura-falhou", "detalhe": f"{type(e).__name__}: {e}"}
             self._atual = g
             self._iniciar_vigia()
             return 200, {"ok": True, "sessao": sessao.id, "pasta_saida": str(pasta)}
 
     def _ao_bloco(self, g: dict, pcm: np.ndarray, rms_d: float) -> None:
-        if g["parando"]:
+        if g["parando"] or g["pausado"]:   # em pausa nada entra no WAV nem conta como silêncio
             return
         g["sessao"].anexar_pcm(pcm)
+        g["ultimo_bloco"] = self._agora()
         dur = len(pcm) / 2 / aovivo.TAXA
         g["silencio_s"] = g["silencio_s"] + dur if rms_d < captura.LIMIAR_RMS_SILENCIO else 0.0
+
+    # ---- pausa ----------------------------------------------------------------------------------------
+    def pausar(self, origem: str = "manual") -> tuple[int, dict]:
+        """Fecha a captura sem encerrar a sessão (o WAV para de crescer). `origem`: "manual" (script) ou "tela". Idempotente."""
+        motivo = origem if origem in MOTIVOS_PAUSA else "manual"
+        with self._trava:
+            g = self._atual
+            if g is None:
+                return 404, {"ok": False, "motivo": "sem-gravacao"}
+            if g["pausado"]:
+                return 200, {"ok": True, "estado": "pausado", "motivo_pausa": g["motivo_pausa"]}
+            try:
+                g["captura"].pausar()   # entrega o resto do bloco ainda com a gravação aberta
+            except Exception as e:  # noqa: BLE001
+                print(f"[controle] erro ao pausar a captura: {type(e).__name__}: {e}", flush=True)
+                return 500, {"ok": False, "motivo": "pausa-falhou", "detalhe": f"{type(e).__name__}: {e}"}
+            g["pausado"], g["motivo_pausa"], g["pausa_desde"] = True, motivo, self._agora()
+            return 200, {"ok": True, "estado": "pausado", "motivo_pausa": motivo}
+
+    def continuar(self, origem: str = "manual") -> tuple[int, dict]:
+        """Reabre a captura e segue anexando no mesmo WAV. Idempotente. Se não reabrir, a gravação para ("erro-retomada")."""
+        with self._trava:
+            g = self._atual
+            if g is None:
+                return 404, {"ok": False, "motivo": "sem-gravacao"}
+            if not g["pausado"]:
+                return 200, {"ok": True, "estado": "gravando", "motivo_pausa": None}
+            try:
+                g["captura"].retomar(renovar=g["motivo_pausa"] == "espera")
+            except Exception as e:  # noqa: BLE001
+                print(f"[controle] não reabriu a captura ao continuar: {type(e).__name__}: {e}", flush=True)
+                self.ultimo_erro = f"{type(e).__name__}: {e}"
+                r = self.parar("erro-retomada")
+                return 500, {"ok": False, "motivo": "retomada-falhou", "job": r.get("job")}
+            self._fim_pausa(g, self._agora())
+            return 200, {"ok": True, "estado": "gravando", "motivo_pausa": None}
+
+    def _fim_pausa(self, g: dict, agora: datetime) -> None:
+        if g["pausa_desde"] is not None:
+            g["pausa_total_s"] += max(0.0, (agora - g["pausa_desde"]).total_seconds())
+        g["pausado"], g["motivo_pausa"], g["pausa_desde"] = False, "", None
+
+    def _ao_espera(self, g: dict, salto_s: float) -> bool:
+        """A captura notou que o PC dormiu (já fechou os dispositivos). True = continuar sozinha; False = o horário passou e a
+        gravação vai parar. Chamado de dentro do laço da captura: não pega `_trava` (o `pausar` a segura e espera o laço)."""
+        if g["parando"]:
+            return False
+        agora = self._agora()
+        g["pausado"], g["motivo_pausa"] = True, "espera"
+        g["pausa_desde"] = g.get("ultimo_bloco") or agora   # a pausa conta desde o último áudio que chegou
+        if agora < g["fim_previsto"] + LIMITE_APOS_FIM:
+            print(f"[controle] voltou da espera ({int(salto_s)} s): continuando a gravação.", flush=True)
+            self._fim_pausa(g, agora)
+            return True
+        print("[controle] voltou da espera depois do horário: parando a gravação.", flush=True)
+        self._parar_em_fio(g, "espera")
+        return False
+
+    def _ao_erro_captura(self, g: dict, motivo: str, e: BaseException) -> None:
+        self.ultimo_erro = f"{type(e).__name__}: {e}"
+        print(f"[controle] falha na captura ({motivo}): {self.ultimo_erro}", flush=True)
+        self._parar_em_fio(g, motivo)
+
+    def _parar_em_fio(self, g: dict, motivo: str) -> None:
+        """Para a gravação `g` fora da thread da captura (o `parar` espera essa thread terminar)."""
+        threading.Thread(target=self._parar_g, args=(g, motivo), name="aveia-controle-parar", daemon=True).start()
+
+    def _parar_g(self, g: dict, motivo: str) -> None:
+        try:
+            with self._trava:
+                if self._atual is not g:
+                    return
+                self.parar(motivo)
+        except Exception as e:  # noqa: BLE001
+            print(f"[controle] não conseguiu parar ({motivo}): {type(e).__name__}: {e}", flush=True)
 
     # ---- página assume a gravação -----------------------------------------------------------------------
     def assumir(self, sessao: str, pagina: str = "") -> tuple[int, dict]:
@@ -207,7 +399,7 @@ class Controle:
                 return 409, {"ok": False, "motivo": "ja-assumida"}
             g["assumida_por"] = pagina or "anonima"
             g["pagina_vista"] = self._relogio()
-            seg = max(0, int((self._agora() - g["inicio"]).total_seconds()))
+            seg = self._segundos(g)
             return 200, {"ok": True, "evento_id": g["evento_id"], "titulo": g["titulo"], "segundos": seg,
                          "participantes": [p["nome"] for p in g["participantes"]], "usuario": g["usuario"]}
 
@@ -222,7 +414,7 @@ class Controle:
             if agora >= g["fim_previsto"]:
                 if agora >= g["fim_previsto"] + LIMITE_APOS_FIM:
                     motivo = "limite"
-                elif g["silencio_s"] >= SILENCIO_PARADA_S:
+                elif g["silencio_s"] >= SILENCIO_PARADA_S and not g["pausado"]:   # em pausa só o limite de horário para
                     motivo = "silencio"
                 else:
                     return None
@@ -246,8 +438,14 @@ class Controle:
         except Exception as e:  # noqa: BLE001
             print(f"[controle] erro ao parar a captura: {e}", flush=True)
         g["fim"] = self._agora()
+        if g["pausado"]:
+            self._fim_pausa(g, g["fim"])
+        self._processar(g, g["sessao"].pcm.n / aovivo.TAXA)
+        return {"ok": True, "job": g["job"]}
+
+    def _processar(self, g: dict, duracao: float) -> None:
+        """Depois da parada (ou da recuperação): fecha o ao vivo, põe o job na fila do Whisper e espera o resultado."""
         sessao = g["sessao"]
-        duracao = sessao.pcm.n / aovivo.TAXA
         sessao.marcar_fim(duracao)
         job_id = f"controle-{sessao.id[:12]}"
         self._jobs[job_id] = {"status": "processando", "progresso": 0.0, "mensagem": "Na fila...", "arquivo": str(sessao.arquivo),
@@ -256,7 +454,6 @@ class Controle:
         g["duracao_s"] = duracao
         self._submeter(self._executar, job_id, sessao)
         threading.Thread(target=self._pos_processar, args=(g,), name="aveia-controle-pos", daemon=True).start()
-        return {"ok": True, "job": job_id}
 
     def _iniciar_vigia(self) -> None:
         if self._vigia and self._vigia.is_alive():
@@ -264,11 +461,20 @@ class Controle:
         self._encerrar_vigia.clear()
 
         def laco() -> None:
-            while not self._encerrar_vigia.wait(VIGIA_S):
-                try:
-                    self.tick()
-                except Exception as e:  # noqa: BLE001
-                    print(f"[controle] vigia falhou (segue): {e}", flush=True)
+            try:
+                while not self._encerrar_vigia.wait(VIGIA_S):
+                    try:
+                        self.tick()
+                    except Exception as e:  # noqa: BLE001
+                        print(f"[controle] vigia falhou: {type(e).__name__}: {e}", flush=True)
+                        self.ultimo_erro = f"{type(e).__name__}: {e}"
+                        if self._atual is not None:
+                            self._parar_g(self._atual, "erro")
+            except BaseException as e:  # noqa: BLE001  (nada mata a thread calado)
+                print(f"[controle] o vigia caiu: {type(e).__name__}: {e}", flush=True)
+                self.ultimo_erro = f"{type(e).__name__}: {e}"
+                if self._atual is not None:
+                    self._parar_g(self._atual, "erro")
 
         self._vigia = threading.Thread(target=laco, name="aveia-controle-vigia", daemon=True)
         self._vigia.start()
@@ -330,6 +536,77 @@ class Controle:
             if g["evento_id"]:
                 self._eventos_gravados.add(g["evento_id"])
         self._apos_saida(g["pasta"])
+        return True
+
+    def _marcar_concluido(self, g: dict) -> None:
+        """A saída saiu: o meta ao lado do WAV ganha `concluido` (a recuperação não toca mais nesta gravação)."""
+        try:
+            p = caminho_meta(g["sessao"].arquivo)
+            with self._trava_meta:
+                meta = _ler_meta(p)
+                if meta is not None:
+                    meta["concluido"] = datetime.now().isoformat(timespec="seconds")
+                    _gravar_meta(p, meta)
+        except Exception as e:  # noqa: BLE001
+            print(f"[controle] não marcou o meta como concluído: {type(e).__name__}: {e}", flush=True)
+
+    # ---- recuperação de gravação interrompida -----------------------------------------------------------
+    def recuperar_pendentes(self) -> int:
+        """Chamada na subida do app (numa thread): processa como um Parar normal (motivo "recuperada") cada `*-controle.wav` que
+        tem `.meta.json` sem `concluido`, `descartado` nem `recuperando`. Sem meta (gravação antiga) é ignorado. Devolve quantas."""
+        feitas = 0
+        if not self._gravacoes.is_dir():
+            return 0
+        for wav in sorted(self._gravacoes.glob("*-controle.wav")):
+            try:
+                if self._recuperar_um(wav):
+                    feitas += 1
+            except Exception as e:  # noqa: BLE001
+                print(f"[controle] recuperação de {wav.name} falhou: {type(e).__name__}: {e}", flush=True)
+        return feitas
+
+    def _recuperar_um(self, wav: Path) -> bool:
+        with self._trava:
+            em_uso = [Path(x["sessao"].arquivo) for x in (self._atual, self._pos if self._pos_ativos else None) if x is not None]
+        if wav in em_uso:
+            return False
+        p = caminho_meta(wav)
+        with self._trava_meta:   # conferir e marcar `recuperando` juntos: duas chamadas nunca pegam o mesmo arquivo
+            meta = _ler_meta(p)
+            if meta is None or meta.get("concluido") or meta.get("descartado") or meta.get("recuperando"):
+                return False
+            duracao = reparar_cabecalho_wav(wav)
+            if duracao is None or duracao < RECUPERAR_MIN_S:
+                meta["descartado"] = "curto" if duracao is not None else "ilegivel"
+                _gravar_meta(p, meta)
+                print(f"[controle] gravação interrompida descartada ({meta['descartado']}): {wav.name}", flush=True)
+                return False
+            meta["recuperando"] = datetime.now().isoformat(timespec="seconds")
+            _gravar_meta(p, meta)
+        fim = datetime.fromtimestamp(wav.stat().st_mtime)
+        try:
+            inicio = datetime.fromisoformat(str(meta["inicio"]))
+        except (KeyError, ValueError):
+            inicio = fim - timedelta(seconds=duracao)
+        try:
+            fim_previsto = datetime.fromisoformat(str(meta["fim_previsto"]))
+        except (KeyError, ValueError):
+            fim_previsto = fim
+        titulo = " ".join(str(meta.get("titulo") or "").split()) or "Reunião"
+        sessao = _SessaoArquivo(wav, duracao)
+        g = {"evento_id": str(meta.get("evento_id") or "") or f"recuperada-{wav.stem}", "titulo": titulo,
+             "participantes": _participantes(meta.get("participantes")), "usuario": str(meta.get("usuario") or "").strip(),
+             "inicio": inicio, "fim_previsto": fim_previsto, "pasta": saida.pasta_para(self._raiz_saida, inicio, titulo),
+             "sessao": sessao, "captura": None, "silencio_s": 0.0, "parando": True, "assumida_por": None, "pagina_vista": 0.0,
+             "t_parada": self._relogio(), "saida_feita": False, "trava_saida": threading.Lock(), "falas": None,
+             "pausado": False, "motivo_pausa": "", "pausa_desde": None, "pausa_total_s": 0.0, "ultimo_bloco": None,
+             "motivo_parada": "recuperada", "fim": fim}
+        with self._trava:
+            self._pos_ativos += 1
+            if self._pos is None or self._pos_ativos == 1:
+                self._pos = g
+        print(f"[controle] recuperando a gravação interrompida: {wav.name} ({int(duracao)} s)", flush=True)
+        self._processar(g, duracao)
         return True
 
     def _reserva(self, g: dict) -> None:
@@ -426,12 +703,15 @@ class Controle:
         return nomes, "canal+pistas", True, res, aviso
 
     def _limpar_audio(self, g: dict) -> None:
-        """Sucesso: apaga o WAV e o .json parcial (o áudio de reunião não fica no disco), salvo AVEIA_CONTROLE_GUARDAR_AUDIO=1."""
-        if os.environ.get("AVEIA_CONTROLE_GUARDAR_AUDIO") == "1":
-            return
-        arq = Path(g["sessao"].arquivo)
-        for p in (arq, arq.with_suffix(".json")):
-            try:
-                p.unlink(missing_ok=True)
-            except OSError:
-                pass
+        """Sucesso: apaga o WAV e o .json parcial (o áudio de reunião não fica no disco), salvo AVEIA_CONTROLE_GUARDAR_AUDIO=1.
+        O `.meta.json` fica e é marcado `concluido` (a recuperação não toca mais nesta gravação)."""
+        try:
+            if os.environ.get("AVEIA_CONTROLE_GUARDAR_AUDIO") != "1":
+                arq = Path(g["sessao"].arquivo)
+                for p in (arq, arq.with_suffix(".json")):
+                    try:
+                        p.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+        finally:
+            self._marcar_concluido(g)   # a saída já saiu: o meta ao lado do WAV passa a `concluido`

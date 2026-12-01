@@ -9,6 +9,9 @@ Pontos de projeto:
   faltar é preenchido com silêncio (`Intercalador`), e o que sobrar além da folga é descartado, para os canais nunca
   se desalinharem nem derivarem do relógio.
 - Cada dispositivo tem sua taxa (44,1 ou 48 kHz) e seu número de canais: o `Reamostrador` leva tudo a 16 kHz mono.
+- Pausa: `pausar` fecha os dispositivos e para de entregar blocos; `retomar` reabre e recomeça o relógio do intercalador
+  (o tempo parado não vira silêncio). O Windows em espera (suspensão) é detectado no laço por um salto do relógio e vira
+  uma pausa automática: o dono da captura (`ao_espera`) decide se continua sozinho ou encerra.
 - Se o dispositivo padrão mudar (fone Bluetooth ligado ou desligado), a captura reabre os dispositivos. A lista de
   dispositivos do PortAudio só se renova ao reiniciá-lo, então a mudança é detectada por uma sonda em outro processo.
 
@@ -38,6 +41,8 @@ PASSO_S = 0.25               # intervalo do laço de captura
 SONDA_S = 8.0                # intervalo da sonda de mudança do dispositivo padrão
 REABRIR_S = 5.0              # intervalo das tentativas de abrir um dispositivo que falhou
 LIMIAR_RMS_SILENCIO = 5e-4   # RMS abaixo disto no canal do computador conta como silêncio
+SALTO_ESPERA_S = 20.0        # uma volta do laço que demora mais que isto, ou o relógio de parede que salta mais que isto
+                             # além do monotônico, significa que o Windows entrou em espera (tampa fechada, suspensão)
 
 
 # ----------------------------------------------------------------------------------------------- reamostragem
@@ -281,9 +286,18 @@ class Captura:
     """Abre microfone e loopback, e entrega blocos estéreo a `ao_bloco(pcm_intercalado, rms_computador, rms_microfone)`."""
 
     def __init__(self, ao_bloco: Callable[[np.ndarray, float, float], None], relogio: Callable[[], float] = time.monotonic,
-                 fabrica: Fabrica | None = None, sonda_s: float = SONDA_S, passo_s: float = PASSO_S) -> None:
+                 fabrica: Fabrica | None = None, sonda_s: float = SONDA_S, passo_s: float = PASSO_S,
+                 parede: Callable[[], float] = time.time) -> None:
         self._ao_bloco = ao_bloco
         self._relogio = relogio
+        self._parede = parede
+        # ao_espera(salto_s) -> bool: o PC dormiu; True = continuar sozinho, False = o dono vai parar a gravação
+        self.ao_espera: Callable[[float], bool] | None = None
+        # ao_erro(motivo, exceção): falha que a captura não resolve sozinha (o dono para a gravação)
+        self.ao_erro: Callable[[str, BaseException], None] | None = None
+        self._pausada = False
+        self._trava_laco = threading.RLock()
+        self._m_ant = self._p_ant = 0.0
         self._fabrica = fabrica
         self._sonda_s = sonda_s
         self._passo = passo_s
@@ -304,6 +318,7 @@ class Captura:
             self._fabrica = FabricaWasapi()
         self._padroes = self._fabrica.padroes()
         self._ultima_sonda = self._relogio()
+        self._m_ant, self._p_ant = self._relogio(), self._parede()
         self.inter = Intercalador(self._relogio)
         self._abrir_todos()
         if not any(self._disp):
@@ -317,14 +332,51 @@ class Captura:
         self._parar.set()
         if self._fio is not None:
             self._fio.join(timeout=5)
-        self._passo_leitura()
-        resto = self.inter.descarregar()
-        if resto is not None:
-            self._entregar(resto)
+        if not self._pausada:   # parada em pausa: não há o que ler, e o relógio do intercalador cobriria o tempo parado
+            self._passo_leitura()
+            resto = self.inter.descarregar()
+            if resto is not None:
+                self._entregar(resto)
         for i in (0, 1):
             self._fechar(i)
         if self._fabrica is not None:
             self._fabrica.encerrar()
+
+    # -- pausa
+    @property
+    def pausada(self) -> bool:
+        return self._pausada
+
+    def pausar(self, entregar_resto: bool = True) -> None:
+        """Fecha os dispositivos e para de entregar blocos (a sessão do dono segue aberta). Idempotente."""
+        with self._trava_laco:
+            if self._pausada:
+                return
+            if entregar_resto:
+                self._passo_leitura()
+                resto = self.inter.descarregar()
+                if resto is not None:
+                    self._entregar(resto)
+            for i in (0, 1):
+                self._fechar(i)
+            self._pausada = True
+
+    def retomar(self, renovar: bool = False) -> None:
+        """Reabre os dispositivos e recomeça o relógio (o tempo parado não é preenchido). `renovar`: reinicia o PortAudio
+        antes (depois da espera do Windows a lista de dispositivos muda). Falhas sobem para quem chamou."""
+        with self._trava_laco:
+            if not self._pausada:
+                return
+            if renovar:
+                self._fabrica.renovar()
+            self._abrir_todos()
+            self.inter = Intercalador(self._relogio)
+            self._ultima_sonda = self._relogio()
+            novos = self._fabrica.padroes()
+            if novos:
+                self._padroes = novos
+            self._m_ant, self._p_ant = self._relogio(), self._parede()
+            self._pausada = False
 
     # -- internos
     def _abrir(self, i: int) -> None:
@@ -380,16 +432,69 @@ class Captura:
             if self._disp[i] is None and agora - self._tentou[i] >= REABRIR_S:
                 self._abrir(i)
 
-    def _laco(self) -> None:
-        while not self._parar.wait(self._passo):
+    def _salto_espera(self) -> float:
+        """Segundos de salto se o PC dormiu desde a volta anterior (0 se não). Em pausa só atualiza as marcas: quem pausou
+        manda, uma espera durante a pausa não retoma nada."""
+        m, p = self._relogio(), self._parede()
+        dm, dp = m - self._m_ant, p - self._p_ant
+        self._m_ant, self._p_ant = m, p
+        if self._pausada:
+            return 0.0
+        salto = max(dm, dp - dm)
+        return salto if (dm > SALTO_ESPERA_S or dp - dm > SALTO_ESPERA_S) else 0.0
+
+    def _falhou(self, motivo: str, e: BaseException) -> None:
+        if self.ao_erro is not None:
             try:
-                self._passo_leitura()
-                bloco = self.inter.coletar()
-                if bloco is not None:
-                    self._entregar(bloco)
-                self._verificar_mudanca()
+                self.ao_erro(motivo, e)
+            except Exception as e2:  # noqa: BLE001
+                print(f"[captura] o dono não tratou a falha: {type(e2).__name__}: {e2}", flush=True)
+
+    def _tratar_espera(self, salto: float) -> None:
+        print(f"[captura] o computador ficou em espera por ~{int(salto)} s: captura em pausa.", flush=True)
+        for i in (0, 1):
+            self._fechar(i)
+        self._pausada = True
+        continuar = True
+        if self.ao_espera is not None:
+            try:
+                continuar = bool(self.ao_espera(salto))
             except Exception as e:  # noqa: BLE001
-                print(f"[captura] erro no laço (segue): {type(e).__name__}: {e}", flush=True)
+                print(f"[captura] falha ao tratar a espera: {type(e).__name__}: {e}", flush=True)
+                self._falhou("erro", e)
+                return
+        if not continuar:
+            return   # o dono vai parar a gravação; a captura fica parada até o `parar`
+        try:
+            self.retomar(renovar=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[captura] não reabriu os dispositivos depois da espera: {type(e).__name__}: {e}", flush=True)
+            self._falhou("erro-retomada", e)
+
+    def _passo_laco(self) -> None:
+        with self._trava_laco:
+            salto = self._salto_espera()
+            if salto:
+                self._tratar_espera(salto)
+                return
+            if self._pausada:
+                return
+            self._passo_leitura()
+            bloco = self.inter.coletar()
+            if bloco is not None:
+                self._entregar(bloco)
+            self._verificar_mudanca()
+
+    def _laco(self) -> None:
+        try:
+            while not self._parar.wait(self._passo):
+                try:
+                    self._passo_laco()
+                except Exception as e:  # noqa: BLE001
+                    print(f"[captura] erro no laço (segue): {type(e).__name__}: {e}", flush=True)
+        except BaseException as e:  # noqa: BLE001  (nada mata a thread calado)
+            print(f"[captura] o laço da captura caiu: {type(e).__name__}: {e}", flush=True)
+            self._falhou("erro", e)
 
 
 # ------------------------------------------------------------------------------------------------ diagnóstico

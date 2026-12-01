@@ -288,6 +288,24 @@ async def api_controle_parar_tela(request: Request):
     return await run_in_threadpool(controle.parar, "tela")
 
 
+@app.post("/api/controle/pausar-tela")
+async def api_controle_pausar_tela(request: Request):
+    """Botão Pausar da tela, sem token: fecha a captura sem encerrar a gravação."""
+    if (negado := _sem_origem_local(request)) is not None:
+        return negado
+    codigo, corpo = await run_in_threadpool(controle.pausar, "tela")
+    return JSONResponse(corpo, status_code=codigo)
+
+
+@app.post("/api/controle/continuar-tela")
+async def api_controle_continuar_tela(request: Request):
+    """Botão Continuar da tela, sem token: reabre a captura e segue no mesmo arquivo."""
+    if (negado := _sem_origem_local(request)) is not None:
+        return negado
+    codigo, corpo = await run_in_threadpool(controle.continuar, "tela")
+    return JSONResponse(corpo, status_code=codigo)
+
+
 @app.post("/api/controle/assumir")
 async def api_controle_assumir(request: Request):
     """{sessao, pagina}: a página passa a conduzir a gravação automática. Uma só página por vez (outra recebe 409)."""
@@ -321,6 +339,22 @@ async def api_controle_parar(request: Request):
     if (negado := _sem_token(request)) is not None:
         return negado
     return await run_in_threadpool(controle.parar, "manual")
+
+
+@app.post("/api/controle/pausar")
+async def api_controle_pausar(request: Request):
+    if (negado := _sem_token(request)) is not None:
+        return negado
+    codigo, corpo = await run_in_threadpool(controle.pausar, "manual")
+    return JSONResponse(corpo, status_code=codigo)
+
+
+@app.post("/api/controle/continuar")
+async def api_controle_continuar(request: Request):
+    if (negado := _sem_token(request)) is not None:
+        return negado
+    codigo, corpo = await run_in_threadpool(controle.continuar, "manual")
+    return JSONResponse(corpo, status_code=codigo)
 
 
 @app.post("/api/aovivo")
@@ -786,6 +820,9 @@ def principal() -> None:
         controle_mod.gravar_arquivo_controle(porta, TOKEN_CONTROLE)
     except OSError as e:
         print(f"Não foi possível gravar o controle.json (a gravação por controle fica sem endereço): {e}", flush=True)
+    # Gravação automática interrompida (processo morto no meio, ex.: espera do Windows): gera a nota do que ficou no disco.
+    # Numa thread, para não atrasar a subida; o trabalho pesado vai para a fila do Whisper.
+    threading.Thread(target=controle.recuperar_pendentes, name="aveia-recuperar", daemon=True).start()
     # Aquecimento do modelo Whisper só ao iniciar o servidor de verdade (importar `app` em testes não carrega o modelo).
     # AVEIA_SEM_AQUECER=1 desliga. Assim o primeiro bloco ao vivo não espera o modelo carregar.
     if not os.environ.get("AVEIA_SEM_AQUECER"):
