@@ -15,6 +15,13 @@ Pontos de projeto:
 - Se o dispositivo padrão mudar (fone Bluetooth ligado ou desligado), a captura reabre os dispositivos. A lista de
   dispositivos do PortAudio só se renova ao reiniciá-lo, então a mudança é detectada por uma sonda em outro processo.
 
+- Microfone obrigatório: sem microfone a gravação não vale (a transcrição sairia vazia). A cada início a captura abre o
+  microfone padrão do Windows (WASAPI) e lê ~1 s para provar que há sinal; zero digital exato conta como falha e tenta o
+  mesmo microfone por outro modo de acesso (MME, DirectSound). Se nenhum modo entregar sinal, `iniciar` levanta
+  `MicrofoneIndisponivel` e o dono recusa a gravação. O áudio do computador pode faltar: grava com aviso.
+- Vigia de silêncio: 30 s de zero digital exato em todos os canais abertos (ou só no microfone) reabre os dispositivos
+  (reinicia o PortAudio e escolhe de novo os padrões do momento).
+
 Diagnóstico: `python -m transcritor.captura --testar` abre os dois dispositivos por 2 s e imprime só taxas, canais e
 se chegou amostra (nada é gravado).
 """
@@ -41,6 +48,11 @@ PASSO_S = 0.25               # intervalo do laço de captura
 SONDA_S = 8.0                # intervalo da sonda de mudança do dispositivo padrão
 REABRIR_S = 5.0              # intervalo das tentativas de abrir um dispositivo que falhou
 LIMIAR_RMS_SILENCIO = 5e-4   # RMS abaixo disto no canal do computador conta como silêncio
+TESTE_SINAL_S = 1.0          # leitura de prova do microfone no início: zero digital exato nesse tempo = não serve
+PASSO_TESTE_S = 0.1
+SILENCIO_REABRIR_S = 30.0    # zero digital exato por tanto tempo reabre os dispositivos
+MUDO_AVISO_S = 10.0          # microfone em zero exato por tanto tempo aparece como "mudo" na tela
+MODOS_MIC = ("wasapi", "mme", "directsound")   # ordem de tentativa do microfone padrão
 SALTO_ESPERA_S = 20.0        # uma volta do laço que demora mais que isto, ou o relógio de parede que salta mais que isto
                              # além do monotônico, significa que o Windows entrou em espera (tampa fechada, suspensão)
 
@@ -156,8 +168,12 @@ class Dispositivo(Protocol):
     def fechar(self) -> None: ...
 
 
+class MicrofoneIndisponivel(RuntimeError):
+    """Nenhum modo de acesso entregou sinal do microfone padrão: a gravação não vale."""
+
+
 class Fabrica(Protocol):
-    def abrir(self, tipo: str) -> Dispositivo | None: ...    # tipo: "mic" ou "sistema"
+    def abrir(self, tipo: str, modo: str = "wasapi") -> Dispositivo | None: ...   # tipo: "mic" ou "sistema"; modo: MODOS_MIC
     def padroes(self) -> dict: ...                           # {"mic": nome|None, "saida": nome|None}
     def renovar(self) -> None: ...                           # reinicia o PortAudio (renova a lista de dispositivos)
     def encerrar(self) -> None: ...
@@ -177,12 +193,15 @@ _SONDA = (
 
 
 class _DispositivoWasapi:
-    def __init__(self, pa, info: dict, tipo: str) -> None:
+    """Fluxo de entrada do PortAudio (WASAPI, MME ou DirectSound), mono por média dos canais."""
+
+    def __init__(self, pa, info: dict, tipo: str, modo: str = "wasapi") -> None:
         import pyaudiowpatch as pyaudio
         self.nome = str(info["name"])
         self.taxa = int(info["defaultSampleRate"])
         self.canais = max(1, int(info["maxInputChannels"]))
         self.tipo = tipo
+        self.modo = modo
         self._fila: queue.SimpleQueue[bytes] = queue.SimpleQueue()
 
         def retorno(dados, quadros, tempo, estado):
@@ -230,20 +249,58 @@ class FabricaWasapi:
         import pyaudiowpatch as pyaudio   # ImportError = sem captura nesta máquina (quem chama trata)
         self._m = pyaudio
         self._pa = pyaudio.PyAudio()
+        self._sonda: dict = {}   # padrões vistos por um processo novo (lista de dispositivos sempre fresca)
+        self._conferida = False  # a lista foi comparada com a da sonda desde o último reinício (só então, com tudo fechado)
 
-    def abrir(self, tipo: str) -> Dispositivo | None:
+    def _nome(self, i) -> str | None:
+        return str(self._pa.get_device_info_by_index(i)["name"]) if i is not None and i >= 0 else None
+
+    def _lista_velha(self, tipo: str) -> bool:
+        """A lista deste processo (PortAudio) discorda do que um processo novo vê como padrão? Então é preciso reiniciá-la."""
+        esperado = self._sonda.get("mic" if tipo == "mic" else "saida")
+        if not esperado or self._conferida:   # reiniciar com um fluxo aberto fecharia o outro
+            return False
         try:
             wasapi = self._pa.get_host_api_info_by_type(self._m.paWASAPI)
+            atual = self._nome(wasapi["defaultInputDevice" if tipo == "mic" else "defaultOutputDevice"])
+        except Exception:  # noqa: BLE001
+            return True
+        return atual != esperado
+
+    def _info_mic(self, modo: str) -> dict | None:
+        wasapi = self._pa.get_host_api_info_by_type(self._m.paWASAPI)
+        i = wasapi["defaultInputDevice"]
+        if i < 0:
+            return None
+        info_w = self._pa.get_device_info_by_index(i)
+        if modo == "wasapi":
+            return info_w
+        tipo_api = self._m.paMME if modo == "mme" else self._m.paDirectSound
+        api = self._pa.get_host_api_info_by_type(tipo_api)
+        # o MME corta o nome em 31 letras: casa pelo começo; sem casar, vale o padrão da própria API (segue o Windows)
+        base = str(info_w["name"])
+        for k in range(self._pa.get_device_count()):
+            d = self._pa.get_device_info_by_index(k)
+            if d["hostApi"] == api["index"] and d["maxInputChannels"] > 0 and (base.startswith(str(d["name"])) or str(d["name"]).startswith(base)):
+                return d
+        j = api["defaultInputDevice"]
+        return self._pa.get_device_info_by_index(j) if j >= 0 else None
+
+    def abrir(self, tipo: str, modo: str = "wasapi") -> Dispositivo | None:
+        try:
+            if self._lista_velha(tipo):
+                print(f"[captura] a lista de dispositivos estava velha: reiniciando o PortAudio ({tipo}).", flush=True)
+                self.renovar()
+            self._conferida = True
             if tipo == "mic":
-                i = wasapi["defaultInputDevice"]
-                if i < 0:
+                info = self._info_mic(modo)
+                if info is None:
                     return None
-                info = self._pa.get_device_info_by_index(i)
             else:
                 info = self._pa.get_default_wasapi_loopback()
-            return _DispositivoWasapi(self._pa, info, tipo)
+            return _DispositivoWasapi(self._pa, info, tipo, modo if tipo == "mic" else "wasapi")
         except Exception as e:  # noqa: BLE001
-            print(f"[captura] não abriu o dispositivo '{tipo}': {type(e).__name__}: {e}", flush=True)
+            print(f"[captura] não abriu o dispositivo '{tipo}' ({modo}): {type(e).__name__}: {e}", flush=True)
             return None
 
     def padroes(self) -> dict:
@@ -252,7 +309,8 @@ class FabricaWasapi:
             sem_janela = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             r = subprocess.run([sys.executable, "-c", _SONDA], capture_output=True, text=True, timeout=10,
                                creationflags=sem_janela)
-            return json.loads(r.stdout.strip().splitlines()[-1])
+            self._sonda = json.loads(r.stdout.strip().splitlines()[-1])
+            return self._sonda
         except Exception:  # noqa: BLE001
             return {}
 
@@ -262,6 +320,7 @@ class FabricaWasapi:
         except Exception:  # noqa: BLE001
             pass
         self._pa = self._m.PyAudio()
+        self._conferida = False
 
     def encerrar(self) -> None:
         try:
@@ -287,7 +346,8 @@ class Captura:
 
     def __init__(self, ao_bloco: Callable[[np.ndarray, float, float], None], relogio: Callable[[], float] = time.monotonic,
                  fabrica: Fabrica | None = None, sonda_s: float = SONDA_S, passo_s: float = PASSO_S,
-                 parede: Callable[[], float] = time.time) -> None:
+                 parede: Callable[[], float] = time.time, teste_sinal_s: float = TESTE_SINAL_S,
+                 dormir: Callable[[float], None] = time.sleep, silencio_reabrir_s: float = SILENCIO_REABRIR_S) -> None:
         self._ao_bloco = ao_bloco
         self._relogio = relogio
         self._parede = parede
@@ -301,7 +361,15 @@ class Captura:
         self._fabrica = fabrica
         self._sonda_s = sonda_s
         self._passo = passo_s
-        self.avisos: list[str] = []
+        self._teste_sinal_s = teste_sinal_s
+        self._dormir = dormir
+        self._silencio_reabrir_s = silencio_reabrir_s
+        self.avisos: list[str] = []          # situação atual (o que está errado agora)
+        self.eventos: list[str] = []         # histórico da gravação (reaberturas, canais que caíram), vai para o meta da saída
+        self._modo_mic = ""                  # modo de acesso que entregou sinal (tentado primeiro nas reaberturas)
+        self._motivo_mic = ""
+        self._pre: list[np.ndarray | None] = [None, None]   # o que a leitura de prova já colheu (entra no fluxo)
+        self._ultimo_sinal = [0.0, 0.0]      # último instante com amostra diferente de zero, por canal
         self._disp: list[Dispositivo | None] = [None, None]
         self._amost: list[Reamostrador | None] = [None, None]
         self._tentou = [0.0, 0.0]
@@ -318,12 +386,13 @@ class Captura:
             self._fabrica = FabricaWasapi()
         self._padroes = self._fabrica.padroes()
         self._ultima_sonda = self._relogio()
-        self._m_ant, self._p_ant = self._relogio(), self._parede()
-        self.inter = Intercalador(self._relogio)
         self._abrir_todos()
-        if not any(self._disp):
+        if self._disp[0] is None:   # sem microfone não há gravação válida (a transcrição sairia vazia)
+            self._fechar(1)
             self._fabrica.encerrar()
-            raise RuntimeError("Nenhum dispositivo de áudio pôde ser aberto (microfone e saída do computador).")
+            raise MicrofoneIndisponivel(self._motivo_mic or "o microfone padrão não abriu nem entregou sinal")
+        self._m_ant, self._p_ant = self._relogio(), self._parede()
+        self.inter = Intercalador(self._relogio)   # depois da abertura: a leitura de prova (~1 s) entra no fluxo
         self._parar.clear()
         self._fio = threading.Thread(target=self._laco, name="aveia-captura", daemon=True)
         self._fio.start()
@@ -379,17 +448,94 @@ class Captura:
             self._pausada = False
 
     # -- internos
+    def _registrar(self, texto: str) -> None:
+        """Diz no log e guarda no histórico da gravação (vai para o meta da saída)."""
+        print(f"[captura] {texto}", flush=True)
+        if texto not in self.eventos:
+            self.eventos.append(texto)
+
+    def _provar_sinal(self, d: Dispositivo) -> np.ndarray | None:
+        """Lê ~`teste_sinal_s` do dispositivo: devolve o que chegou se houve amostra diferente de zero; None se só veio zero
+        digital exato (ou nada). Sem teste (`teste_sinal_s` <= 0) aceita."""
+        if self._teste_sinal_s <= 0:
+            return np.zeros(0, dtype=np.float32)
+        partes: list[np.ndarray] = []
+        for _ in range(max(1, round(self._teste_sinal_s / PASSO_TESTE_S))):
+            self._dormir(PASSO_TESTE_S)
+            x = d.ler()
+            if len(x):
+                partes.append(x)
+                if x.any():
+                    break
+        todo = np.concatenate(partes) if partes else np.zeros(0, dtype=np.float32)
+        return todo if todo.any() else None
+
+    def _abrir_mic(self) -> tuple[Dispositivo | None, np.ndarray | None]:
+        """Microfone padrão do Windows: WASAPI primeiro (ou o modo que já funcionou), depois os outros modos de acesso ao
+        mesmo microfone. Só vale o que entrega sinal."""
+        ordem = ([self._modo_mic] if self._modo_mic else []) + [m for m in MODOS_MIC if m != self._modo_mic]
+        falhas = []
+        for modo in ordem:
+            d = self._fabrica.abrir("mic", modo)
+            if d is None:
+                falhas.append(f"{modo}: não abriu")
+                continue
+            x = self._provar_sinal(d)
+            if x is None:
+                d.fechar()
+                falhas.append(f"{modo}: só silêncio digital")
+                continue
+            if modo != MODOS_MIC[0] and modo != self._modo_mic:
+                self._registrar(f"o microfone padrão só entregou sinal pelo modo {modo} ({'; '.join(falhas) or 'modo anterior falhou'}).")
+            self._modo_mic, self._motivo_mic = modo, ""
+            return d, x
+        self._motivo_mic = "microfone padrão sem sinal: " + "; ".join(falhas)
+        self._registrar(self._motivo_mic)
+        return None, None
+
     def _abrir(self, i: int) -> None:
-        d = self._fabrica.abrir("mic" if i == 0 else "sistema")
-        self._tentou[i] = self._relogio()
+        if i == 0:
+            d, pre = self._abrir_mic()
+            self._pre[0] = pre if (pre is not None and len(pre)) else None
+        else:
+            d = self._fabrica.abrir("sistema")
+            self._pre[1] = None
+        self._tentou[i] = self._ultimo_sinal[i] = self._relogio()
         self._disp[i] = d
         self._amost[i] = Reamostrador(d.taxa) if d is not None else None
+
+    def _atualizar_avisos(self) -> None:
+        rotulos = ("microfone", "áudio do computador")
+        novos = []
+        for i in (0, 1):
+            if self._disp[i] is None and not self._pausada:
+                novos.append(f"Sem {rotulos[i]}: canal em silêncio.")
+        if self._disp[0] is not None and not self._pausada and self._relogio() - self._ultimo_sinal[0] >= MUDO_AVISO_S:
+            novos.append("Microfone sem sinal (zero digital).")
+        self.avisos = novos
 
     def _abrir_todos(self) -> None:
         for i in (0, 1):
             self._abrir(i)
-        rotulos = ("microfone", "áudio do computador")
-        self.avisos = [f"Sem {rotulos[i]}: canal em silêncio." for i in (0, 1) if self._disp[i] is None]
+        self._atualizar_avisos()
+        if self._disp[1] is None:
+            self._registrar("o áudio do computador não abriu: o canal fica em silêncio.")
+
+    def estado_canais(self) -> dict:
+        """{"canais": {"mic": "ok"|"mudo"|"falhou"|"pausa", "sistema": ...}, "avisos": [...]}: o que a tela mostra."""
+        agora = self._relogio()
+        r = {}
+        for i, nome in ((0, "mic"), (1, "sistema")):
+            if self._pausada:
+                r[nome] = "pausa"
+            elif self._disp[i] is None:
+                r[nome] = "falhou"
+            elif i == 0 and agora - self._ultimo_sinal[0] >= MUDO_AVISO_S:
+                r[nome] = "mudo"   # no computador o silêncio é normal (nada tocando): só o microfone pode estar mudo
+            else:
+                r[nome] = "ok"
+        self._atualizar_avisos()
+        return {"canais": r, "avisos": list(self.avisos), "modo_mic": self._modo_mic}
 
     def _fechar(self, i: int) -> None:
         if self._disp[i] is not None:
@@ -402,7 +548,12 @@ class Captura:
             if d is None:
                 continue
             x = d.ler()
+            if self._pre[i] is not None:   # o que a leitura de prova colheu vem antes
+                x = np.concatenate([self._pre[i], x])
+                self._pre[i] = None
             if len(x):
+                if x.any():
+                    self._ultimo_sinal[i] = self._relogio()
                 self.inter.anexar(i, self._amost[i].processar(x))
             if not d.vivo():   # fone desligado, dispositivo removido...
                 self._fechar(i)
@@ -413,6 +564,31 @@ class Captura:
             self._ao_bloco(bloco, rms(bloco[1::2]), rms(bloco[0::2]))
         except Exception as e:  # noqa: BLE001
             print(f"[captura] o consumidor do bloco falhou: {type(e).__name__}: {e}", flush=True)
+
+    def _reabrir_dispositivos(self, motivo: str) -> None:
+        """Fecha tudo, reinicia o PortAudio (renova a lista) e abre de novo os padrões do momento. Chamado com `_trava_laco`."""
+        self._registrar(f"{motivo}: reabrindo os dispositivos.")
+        for i in (0, 1):
+            self._fechar(i)
+        self._fabrica.renovar()
+        self._abrir_todos()
+        self.reaberturas += 1
+        novos = self._fabrica.padroes()
+        if novos:
+            self._padroes = novos
+        self._ultima_sonda = self._relogio()
+
+    def _vigiar_silencio(self) -> None:
+        """30 s de zero digital exato em todos os canais abertos (ou só no microfone) reabrem os dispositivos."""
+        agora = self._relogio()
+        zero = {i: agora - self._ultimo_sinal[i] for i in (0, 1) if self._disp[i] is not None}
+        if not zero:
+            return
+        lim = self._silencio_reabrir_s
+        if 0 in zero and zero[0] >= lim:
+            self._reabrir_dispositivos("microfone em silêncio digital")
+        elif len(zero) == 2 and all(z >= lim for z in zero.values()):
+            self._reabrir_dispositivos("todos os canais em silêncio digital")
 
     def _verificar_mudanca(self) -> None:
         agora = self._relogio()
@@ -431,6 +607,7 @@ class Captura:
         for i in (0, 1):   # um dispositivo que caiu: tenta de novo de tempos em tempos
             if self._disp[i] is None and agora - self._tentou[i] >= REABRIR_S:
                 self._abrir(i)
+                self._atualizar_avisos()
 
     def _salto_espera(self) -> float:
         """Segundos de salto se o PC dormiu desde a volta anterior (0 se não). Em pausa só atualiza as marcas: quem pausou
@@ -483,7 +660,9 @@ class Captura:
             bloco = self.inter.coletar()
             if bloco is not None:
                 self._entregar(bloco)
+            self._vigiar_silencio()
             self._verificar_mudanca()
+            self._atualizar_avisos()
 
     def _laco(self) -> None:
         try:

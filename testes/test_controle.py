@@ -243,7 +243,7 @@ class TestRotas(Base):
         self.assertEqual(r.status_code, 200)
         p = r.json()
         self.assertEqual(set(p), {"estado", "titulo", "inicio", "fim_previsto", "segundos", "evento_id", "sessao", "job", "assumida", "minha",
-                                  "pausado", "motivo_pausa"})
+                                  "pausado", "motivo_pausa", "canais", "avisos"})
         self.assertEqual((p["pausado"], p["motivo_pausa"]), (False, None))
         self.assertEqual((p["estado"], p["titulo"], p["segundos"]), ("gravando", "Reunião de Teste", 75))
         self.assertEqual((p["evento_id"], p["job"], p["assumida"]), ("ev-1", None, False))
@@ -570,7 +570,7 @@ class FabricaFalsa:
         self.renovou = 0
         self.falha_renovar = False
 
-    def abrir(self, tipo):
+    def abrir(self, tipo, modo="wasapi"):
         d = DispositivoFalso(tipo)
         self.abertos.append(d)
         return d
@@ -593,7 +593,7 @@ class TestCapturaPausa(unittest.TestCase):
         self.fab = FabricaFalsa()
         self.blocos: list[int] = []
         self.c = captura.Captura(lambda pcm, d, e: self.blocos.append(len(pcm)), relogio=self.rel, fabrica=self.fab,
-                                 passo_s=3600.0, parede=self.parede)   # passo enorme: o laço dorme, o teste chama `_passo_laco`
+                                 passo_s=3600.0, parede=self.parede, teste_sinal_s=0)   # passo enorme: o laço dorme, o teste chama `_passo_laco`
         self.c.iniciar()
         self.addCleanup(self.c.parar)
         self.esperas: list[float] = []
@@ -668,7 +668,7 @@ class TestCapturaPausa(unittest.TestCase):
         class Grave(BaseException):
             pass
 
-        c = captura.Captura(lambda *a: None, relogio=self.rel, fabrica=FabricaFalsa(), passo_s=0.01, parede=self.parede)
+        c = captura.Captura(lambda *a: None, relogio=self.rel, fabrica=FabricaFalsa(), passo_s=0.01, parede=self.parede, teste_sinal_s=0)
         avisos = []
         c.ao_erro = lambda motivo, e: avisos.append((motivo, type(e).__name__))
         c.iniciar()

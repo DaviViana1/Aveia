@@ -39,7 +39,7 @@ def _carregar_env(caminho: Path) -> None:
 
 _carregar_env(PASTA / ".env")
 
-from transcritor import aovivo, arquivos, controle as controle_mod, ia, metricas, motores, perfil_pc, pipeline, resumo, titulo  # noqa: E402  (depois do .env, que define a chave)
+from transcritor import aovivo, arquivos, controle as controle_mod, horalog, ia, metricas, motores, perfil_pc, pipeline, resumo, titulo  # noqa: E402  (depois do .env, que define a chave)
 from transcritor import audio as preproc  # noqa: E402  (pré-processamento: se ligado, o modo ao vivo é recusado)
 from transcritor.pipeline import transcrever  # noqa: E402
 
@@ -761,7 +761,7 @@ def _id_da_pasta() -> str:
 
 @app.get("/api/instancia")
 def api_instancia():
-    return {"app": "aveia", "pasta": _id_da_pasta()}
+    return {"app": "aveia", "pasta": _id_da_pasta(), "pid": os.getpid()}
 
 
 def _porta_ocupada(porta: int) -> bool:
@@ -804,6 +804,7 @@ def _sair_ja(codigo: int = 0) -> None:
 
 def principal() -> None:
     global PORTA
+    horalog.instalar()   # cada linha do aveia.log com data e hora
     porta, ja_rodando = _escolher_porta()
     if porta is None:
         print(f"Aveia não iniciou: as portas {PORTA} a {PORTA + 34} estão ocupadas.", flush=True)

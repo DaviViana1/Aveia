@@ -206,9 +206,26 @@ class Controle:
                 r.update(evento_id=g["evento_id"], titulo=g["titulo"], inicio=g["inicio"].isoformat(timespec="seconds"),
                          fim_previsto=g["fim_previsto"].isoformat(timespec="seconds"), pasta_saida=str(g["pasta"]),
                          sessao=g["sessao"].id if est == "gravando" else None, job=g.get("job"), assumida=bool(g.get("assumida_por")))
+            if est == "gravando":
+                r.update(self._canais(g))
             if self.ultimo_erro:
                 r["ultimo_erro"] = self.ultimo_erro
             return r
+
+    @staticmethod
+    def _canais(g: dict) -> dict:
+        """Estado real dos canais da captura em curso: {"canais": {"mic": ok|mudo|falhou|pausa, "sistema": ...}, "avisos": [...]}.
+        Captura sem esse método (dublê de teste) fica sem a chave: a tela mostra o rótulo padrão."""
+        c = g.get("captura")
+        fn = getattr(c, "estado_canais", None)
+        if fn is None:
+            return {}
+        try:
+            r = fn()
+            return {"canais": r.get("canais"), "avisos": r.get("avisos") or []}
+        except Exception as e:  # noqa: BLE001
+            print(f"[controle] não leu o estado dos canais: {type(e).__name__}: {e}", flush=True)
+            return {}
 
     def pagina_aberta(self) -> bool:
         return self._painel_visto is not None and self._relogio() - self._painel_visto < PAGINA_ABERTA_S
@@ -235,7 +252,8 @@ class Controle:
                 seg = self._segundos(g) if g is not None else 0
         return {"estado": e["estado"], "titulo": e["titulo"], "inicio": e["inicio"], "fim_previsto": e["fim_previsto"], "segundos": seg,
                 "evento_id": e["evento_id"], "sessao": e["sessao"], "job": e["job"], "assumida": e["assumida"],
-                "minha": minha and e["estado"] != "ocioso", "pausado": e["pausado"], "motivo_pausa": e["motivo_pausa"]}
+                "minha": minha and e["estado"] != "ocioso", "pausado": e["pausado"], "motivo_pausa": e["motivo_pausa"],
+                "canais": e.get("canais"), "avisos": e.get("avisos") or []}
 
     def _segundos(self, g: dict) -> int:
         """Tempo gravado até agora: desde o início, menos o tempo pausado (o contador da tela não avança em pausa)."""
@@ -293,6 +311,13 @@ class Controle:
                 g["captura"].ao_espera = lambda salto, _g=g: self._ao_espera(_g, salto)
                 g["captura"].ao_erro = lambda motivo, e, _g=g: self._ao_erro_captura(_g, motivo, e)
                 g["captura"].iniciar()
+            except captura.MicrofoneIndisponivel as e:   # sem microfone não há gravação válida: nenhuma sessão fica
+                self._ger.remover(sessao.id)
+                sessao.apagar()
+                meta_arq.unlink(missing_ok=True)
+                self.ultimo_erro = f"microfone: {e}"
+                print(f"[controle] gravação recusada: {self.ultimo_erro}", flush=True)
+                return 503, {"ok": False, "motivo": "microfone", "detalhe": str(e)}
             except Exception as e:  # noqa: BLE001
                 self._ger.remover(sessao.id)
                 sessao.apagar()
@@ -437,6 +462,10 @@ class Controle:
             g["captura"].parar()
         except Exception as e:  # noqa: BLE001
             print(f"[controle] erro ao parar a captura: {e}", flush=True)
+        try:   # o que a captura registrou (reaberturas, canal que caiu): fica no meta da saída para o `verificar`
+            g["avisos_audio"] = list(getattr(g["captura"], "eventos", None) or [])
+        except Exception:  # noqa: BLE001
+            g["avisos_audio"] = []
         g["fim"] = self._agora()
         if g["pausado"]:
             self._fim_pausa(g, g["fim"])
@@ -524,7 +553,8 @@ class Controle:
     def _meta_base(self, g: dict) -> dict:
         return {"evento_id": g["evento_id"], "titulo": g["titulo"], "participantes": g["participantes"],
                 "inicio": g["inicio"].isoformat(timespec="seconds"), "fim": g["fim"].isoformat(timespec="seconds"),
-                "duracao_s": round(g["duracao_s"], 1), "motivo_parada": g.get("motivo_parada", "manual")}
+                "duracao_s": round(g["duracao_s"], 1), "motivo_parada": g.get("motivo_parada", "manual"),
+                "avisos_audio": list(g.get("avisos_audio") or [])}
 
     def _gravar_uma_vez(self, g: dict, escrever: Callable[[], None]) -> bool:
         """Grava a saída no máximo uma vez por gravação (e uma por evento). False se alguém já gravou."""

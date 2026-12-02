@@ -91,7 +91,7 @@ class PortaTest(unittest.TestCase):
         from fastapi.testclient import TestClient
         with mock.patch.dict(os.environ, {"AVEIA_TESTES": "1"}):
             r = TestClient(app.app, base_url="http://127.0.0.1:8765").get("/api/instancia")
-        self.assertEqual(r.json(), {"app": "aveia", "pasta": app._id_da_pasta()})
+        self.assertEqual(r.json(), {"app": "aveia", "pasta": app._id_da_pasta(), "pid": os.getpid()})
 
 
 if __name__ == "__main__":
