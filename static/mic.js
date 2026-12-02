@@ -350,7 +350,23 @@
         ps.value = PERFIS[cfg.micPerfil] ? cfg.micPerfil : PERFIL_PADRAO;
         ps.addEventListener('change', () => { cfg.micPerfil = ps.value; salvar(); });
         $('mic-testar').addEventListener('click', () => testar(cfg));
-        sel.addEventListener('change', () => { cfg.micRotulo = sel.selectedOptions[0]?.text || ''; salvar(); });
+        sel.addEventListener('change', () => { cfg.micRotulo = sel.selectedOptions[0]?.text || ''; salvar(); enviarMicrofone(sel.value ? cfg.micRotulo : ''); });
+    }
+
+    // Avisa o servidor do microfone escolhido (a gravação automática usa o último). Falha em silêncio: nunca atrapalha o manual.
+    function enviarMicrofone(nome) {
+        try {
+            fetch('/api/preferencias/microfone', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ nome: String(nome || '').slice(0, 200) }) }).catch(() => {});
+        } catch {}
+    }
+    // Gravação manual aberta: se foi o aparelho escolhido (não o padrão de reserva), vale o rótulo da trilha realmente aberta.
+    function anunciarMicrofone(stream, cfg) {
+        try {
+            if (!cfg.mic) return enviarMicrofone('');
+            const t = stream.getAudioTracks()[0];
+            if (t && t.label && (!t.getSettings || t.getSettings().deviceId === cfg.mic)) enviarMicrofone(t.label);
+        } catch {}
     }
 
     let teste = null;
@@ -415,7 +431,7 @@
     }
 
     window.Mic = {
-        PERFIS, abrir, abrirSistema, monitorar, gravador, recuperar, listar, explicarErro, iniciarAjustes, testar, escolherTipo,
+        PERFIS, enviarMicrofone, anunciarMicrofone, abrir, abrirSistema, monitorar, gravador, recuperar, listar, explicarErro, iniciarAjustes, testar, escolherTipo,
         CANAIS_MIC_SISTEMA,
         parar: pararMonitor, mostrarErro,
         usarAviso: fn => { notificar = fn; },

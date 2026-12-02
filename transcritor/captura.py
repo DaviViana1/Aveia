@@ -19,6 +19,11 @@ Pontos de projeto:
   microfone padrão do Windows (WASAPI) e lê ~1 s para provar que há sinal; zero digital exato conta como falha e tenta o
   mesmo microfone por outro modo de acesso (MME, DirectSound). Se nenhum modo entregar sinal, `iniciar` levanta
   `MicrofoneIndisponivel` e o dono recusa a gravação. O áudio do computador pode faltar: grava com aviso.
+- Microfone escolhido na tela: a página manda ao servidor o nome do último microfone escolhido (`transcritor/preferencias.py`).
+  No início de cada gravação automática a captura procura esse aparelho pelo nome (WASAPI, MME, DirectSound; comparação
+  sem maiúsculas, acentos, prefixos e ids do navegador) e usa a mesma prova de sinal. Sem achar, ou mudo em todos os modos,
+  cai no microfone padrão do Windows e avisa ("microfone escolhido indisponível: usando o padrão"). As reaberturas
+  repetem a mesma escolha (preferência primeiro, padrão depois).
 - Vigia de silêncio: 30 s de zero digital exato em todos os canais abertos (ou só no microfone) reabre os dispositivos
   (reinicia o PortAudio e escolhe de novo os padrões do momento).
 
@@ -38,6 +43,8 @@ import time
 from typing import Callable, Protocol
 
 import numpy as np
+
+from . import preferencias
 
 TAXA = 16000                 # Hz: o mesmo do Whisper e do `Sessao`
 BLOCO_S = 1.0                # entrega blocos de 1 s (no máximo ~2 s se a entrega atrasar)
@@ -286,6 +293,27 @@ class FabricaWasapi:
         j = api["defaultInputDevice"]
         return self._pa.get_device_info_by_index(j) if j >= 0 else None
 
+    def _info_mic_nomeado(self, nome: str, modo: str) -> dict | None:
+        """Aparelho de entrada cujo nome casa com `nome` (preferencias.nomes_casam) na API do `modo`; None se não houver."""
+        tipo_api = {"wasapi": self._m.paWASAPI, "mme": self._m.paMME, "directsound": self._m.paDirectSound}[modo]
+        api = self._pa.get_host_api_info_by_type(tipo_api)
+        todos = [self._pa.get_device_info_by_index(k) for k in range(self._pa.get_device_count())]
+        entradas = [d for d in todos if d["hostApi"] == api["index"] and d["maxInputChannels"] > 0]
+        i = preferencias.escolher(nome, [str(d["name"]) for d in entradas])
+        return None if i is None else entradas[i]
+
+    def abrir_mic_nomeado(self, nome: str, modo: str = "wasapi") -> Dispositivo | None:
+        """Abre o microfone escolhido pelo nome (não o padrão do Windows). None se não existir nesse modo ou não abrir."""
+        try:
+            if self._lista_velha("mic"):
+                self.renovar()
+            self._conferida = True
+            info = self._info_mic_nomeado(nome, modo)
+            return None if info is None else _DispositivoWasapi(self._pa, info, "mic", modo)
+        except Exception as e:  # noqa: BLE001
+            print(f"[captura] não abriu o microfone escolhido ({modo}): {type(e).__name__}: {e}", flush=True)
+            return None
+
     def abrir(self, tipo: str, modo: str = "wasapi") -> Dispositivo | None:
         try:
             if self._lista_velha(tipo):
@@ -347,8 +375,14 @@ class Captura:
     def __init__(self, ao_bloco: Callable[[np.ndarray, float, float], None], relogio: Callable[[], float] = time.monotonic,
                  fabrica: Fabrica | None = None, sonda_s: float = SONDA_S, passo_s: float = PASSO_S,
                  parede: Callable[[], float] = time.time, teste_sinal_s: float = TESTE_SINAL_S,
-                 dormir: Callable[[float], None] = time.sleep, silencio_reabrir_s: float = SILENCIO_REABRIR_S) -> None:
+                 dormir: Callable[[float], None] = time.sleep, silencio_reabrir_s: float = SILENCIO_REABRIR_S,
+                 preferencia_mic: Callable[[], str] | None = None) -> None:
         self._ao_bloco = ao_bloco
+        # nome do microfone escolhido na tela, lido no início de cada gravação (padrão: arquivo em dados/)
+        self._ler_preferencia = preferencia_mic or (lambda: preferencias.ler_microfone()["nome"])
+        self._mic_pref = ""                  # escolha desta gravação (vazia = padrão do Windows)
+        self._mic_nome = ""                  # nome do aparelho aberto agora
+        self._mic_caiu = False               # a escolha não valeu e o padrão do Windows foi usado
         self._relogio = relogio
         self._parede = parede
         # ao_espera(salto_s) -> bool: o PC dormiu; True = continuar sozinho, False = o dono vai parar a gravação
@@ -384,6 +418,10 @@ class Captura:
     def iniciar(self) -> None:
         if self._fabrica is None:
             self._fabrica = FabricaWasapi()
+        try:
+            self._mic_pref = str(self._ler_preferencia() or "").strip()
+        except Exception:  # noqa: BLE001
+            self._mic_pref = ""
         self._padroes = self._fabrica.padroes()
         self._ultima_sonda = self._relogio()
         self._abrir_todos()
@@ -470,9 +508,38 @@ class Captura:
         todo = np.concatenate(partes) if partes else np.zeros(0, dtype=np.float32)
         return todo if todo.any() else None
 
+    def _abrir_mic_escolhido(self) -> tuple[Dispositivo | None, np.ndarray | None, list[str]]:
+        """Microfone escolhido na tela: procura pelo nome em WASAPI, MME e DirectSound, com a mesma prova de sinal."""
+        falhas: list[str] = []
+        abrir = getattr(self._fabrica, "abrir_mic_nomeado", None)
+        if abrir is None:
+            return None, None, ["fábrica sem busca por nome"]
+        for modo in MODOS_MIC:
+            d = abrir(self._mic_pref, modo)
+            if d is None:
+                falhas.append(f"{modo}: não achou")
+                continue
+            x = self._provar_sinal(d)
+            if x is None:
+                d.fechar()
+                falhas.append(f"{modo}: só silêncio digital")
+                continue
+            self._modo_mic = modo
+            return d, x, falhas
+        return None, None, falhas
+
     def _abrir_mic(self) -> tuple[Dispositivo | None, np.ndarray | None]:
-        """Microfone padrão do Windows: WASAPI primeiro (ou o modo que já funcionou), depois os outros modos de acesso ao
-        mesmo microfone. Só vale o que entrega sinal."""
+        """Microfone escolhido na tela, se houver; sem achar ou mudo, o padrão do Windows: WASAPI primeiro (ou o modo que já
+        funcionou), depois os outros modos de acesso ao mesmo microfone. Só vale o que entrega sinal."""
+        self._mic_caiu = False
+        if self._mic_pref:
+            d, x, falhas = self._abrir_mic_escolhido()
+            if d is not None:
+                self._motivo_mic = ""
+                self._mic_nome = str(getattr(d, "nome", "") or "")
+                return d, x
+            self._mic_caiu = True
+            self._registrar("microfone escolhido indisponível: usando o padrão (" + "; ".join(falhas) + ").")
         ordem = ([self._modo_mic] if self._modo_mic else []) + [m for m in MODOS_MIC if m != self._modo_mic]
         falhas = []
         for modo in ordem:
@@ -488,8 +555,10 @@ class Captura:
             if modo != MODOS_MIC[0] and modo != self._modo_mic:
                 self._registrar(f"o microfone padrão só entregou sinal pelo modo {modo} ({'; '.join(falhas) or 'modo anterior falhou'}).")
             self._modo_mic, self._motivo_mic = modo, ""
+            self._mic_nome = str(getattr(d, "nome", "") or "")
             return d, x
         self._motivo_mic = "microfone padrão sem sinal: " + "; ".join(falhas)
+        self._mic_nome = ""
         self._registrar(self._motivo_mic)
         return None, None
 
@@ -510,6 +579,8 @@ class Captura:
         for i in (0, 1):
             if self._disp[i] is None and not self._pausada:
                 novos.append(f"Sem {rotulos[i]}: canal em silêncio.")
+        if self._mic_caiu and self._disp[0] is not None and not self._pausada:
+            novos.append("Microfone escolhido indisponível: usando o padrão.")
         if self._disp[0] is not None and not self._pausada and self._relogio() - self._ultimo_sinal[0] >= MUDO_AVISO_S:
             novos.append("Microfone sem sinal (zero digital).")
         self.avisos = novos
@@ -535,7 +606,9 @@ class Captura:
             else:
                 r[nome] = "ok"
         self._atualizar_avisos()
-        return {"canais": r, "avisos": list(self.avisos), "modo_mic": self._modo_mic}
+        return {"canais": r, "avisos": list(self.avisos), "modo_mic": self._modo_mic,
+                "mic_nome": self._mic_nome if self._disp[0] is not None else "",
+                "mic_escolhido": self._mic_pref, "mic_caiu_no_padrao": bool(self._mic_caiu and self._disp[0] is not None)}
 
     def _fechar(self, i: int) -> None:
         if self._disp[i] is not None:

@@ -39,7 +39,7 @@ def _carregar_env(caminho: Path) -> None:
 
 _carregar_env(PASTA / ".env")
 
-from transcritor import aovivo, arquivos, controle as controle_mod, horalog, ia, metricas, motores, perfil_pc, pipeline, resumo, titulo  # noqa: E402  (depois do .env, que define a chave)
+from transcritor import aovivo, arquivos, controle as controle_mod, horalog, ia, metricas, motores, perfil_pc, pipeline, preferencias, resumo, titulo  # noqa: E402  (depois do .env, que define a chave)
 from transcritor import audio as preproc  # noqa: E402  (pré-processamento: se ligado, o modo ao vivo é recusado)
 from transcritor.pipeline import transcrever  # noqa: E402
 
@@ -278,6 +278,26 @@ def _sem_origem_local(request: Request) -> JSONResponse | None:
     if not origem or origem.split("://", 1)[-1] != host:
         return JSONResponse({"ok": False, "motivo": "origem"}, status_code=403)
     return None
+
+
+@app.get("/api/preferencias/microfone")
+def api_preferencia_microfone():
+    """Último microfone escolhido na tela (só o nome; vazio = padrão do Windows). Leitura local, sem token."""
+    return preferencias.ler_microfone()
+
+
+@app.post("/api/preferencias/microfone")
+async def api_preferencia_microfone_gravar(request: Request):
+    """{nome}: a tela guarda o microfone escolhido para a gravação automática usar. Sem token (a página não o tem), mas
+    só com Origin local. Vazio = padrão do sistema."""
+    if (negado := _sem_origem_local(request)) is not None:
+        return negado
+    c = await _campos(request)
+    nome = c.get("nome", "")
+    if not preferencias.nome_valido(nome):
+        return JSONResponse({"ok": False, "motivo": "nome"}, status_code=400)
+    dado = await run_in_threadpool(preferencias.gravar_microfone, nome)
+    return {"ok": True, **dado}
 
 
 @app.post("/api/controle/parar-tela")

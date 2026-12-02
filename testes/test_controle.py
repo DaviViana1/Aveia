@@ -243,7 +243,7 @@ class TestRotas(Base):
         self.assertEqual(r.status_code, 200)
         p = r.json()
         self.assertEqual(set(p), {"estado", "titulo", "inicio", "fim_previsto", "segundos", "evento_id", "sessao", "job", "assumida", "minha",
-                                  "pausado", "motivo_pausa", "canais", "avisos"})
+                                  "pausado", "motivo_pausa", "canais", "avisos", "mic_nome", "mic_caiu_no_padrao"})
         self.assertEqual((p["pausado"], p["motivo_pausa"]), (False, None))
         self.assertEqual((p["estado"], p["titulo"], p["segundos"]), ("gravando", "Reunião de Teste", 75))
         self.assertEqual((p["evento_id"], p["job"], p["assumida"]), ("ev-1", None, False))

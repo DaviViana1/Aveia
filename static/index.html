@@ -1731,13 +1731,13 @@
         // Captação (constraints, fallback de dispositivo, erros, medidor e avisos): static/mic.js
         let gravParcial;   // pedaços da gravação em andamento, guardados no IndexedDB (sobrevivem a crash/aba fechada)
 
-        function mostrarCanais(texto, problema, detalhe) {   // indicador no dock; `problema`: canal mudo ou que falhou
+        function mostrarCanais(texto, problema, detalhe, micNome) {   // indicador no dock; `problema`: canal mudo ou que falhou; `micNome`: dica do microfone em uso
             $('canais-estado').classList.toggle('hidden', !texto);
             if (texto) $('canais-rotulo').textContent = texto;
             $('canais-icone').classList.toggle('hidden', !!problema);
             $('canais-alerta').classList.toggle('hidden', !problema);
             $('canais-rotulo').classList.toggle('text-framboesa', !!problema);
-            $('canais-estado').title = problema && detalhe ? detalhe : 'O microfone e o áudio do computador estão sendo gravados em canais separados';
+            $('canais-estado').title = problema && detalhe ? detalhe : (micNome ? 'Microfone: ' + micNome : 'O microfone e o áudio do computador estão sendo gravados em canais separados');
         }
         // Estado real dos canais da gravação automática (vem do painel do servidor): texto curto e se há problema.
         function canaisAuto(p) {
@@ -1748,11 +1748,13 @@
             if (c.mic === 'mudo') return { texto: 'microfone mudo', problema: true, detalhe };
             if (c.sistema === 'falhou') return { texto: 'sem áudio do computador', problema: true, detalhe };
             if (c.mic === 'pausa') return { texto: 'Em pausa', problema: false, detalhe: '' };
-            return { texto: 'mic + computador', problema: false, detalhe: '' };
+            const mic = (p && p.mic_nome) || '';
+            if (p && p.mic_caiu_no_padrao) return { texto: 'mic padrão', problema: true, detalhe: detalhe || 'Microfone escolhido indisponível: usando o padrão.', mic };
+            return { texto: 'mic + computador', problema: false, detalhe: '', mic };
         }
         function mostrarCanaisAuto(p) {
             const r = canaisAuto(p);
-            mostrarCanais(p && p.pausado ? 'Em pausa' : r.texto, !(p && p.pausado) && r.problema, r.detalhe);
+            mostrarCanais(p && p.pausado ? 'Em pausa' : r.texto, !(p && p.pausado) && r.problema, r.detalhe, r.mic);
         }
         function liberarSistema() {
             sistema?.fluxo.getTracks().forEach(t => t.stop());
@@ -1792,7 +1794,7 @@
                 }[s.motivo] || 'Não foi possível capturar o áudio do computador. Gravando só o microfone.';
             }
             try {
-                stream = await Mic.abrir(state.cfg); salvar();
+                stream = await Mic.abrir(state.cfg); salvar(); Mic.anunciarMicrofone(stream, state.cfg);
             } catch (e) {
                 audioCtx.close().catch(() => {}); estado = 'ocioso';
                 liberarSistema(); canaisGravacao = null;

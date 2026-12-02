@@ -222,7 +222,8 @@ class Controle:
             return {}
         try:
             r = fn()
-            return {"canais": r.get("canais"), "avisos": r.get("avisos") or []}
+            return {"canais": r.get("canais"), "avisos": r.get("avisos") or [], "mic_nome": str(r.get("mic_nome") or ""),
+                    "mic_caiu_no_padrao": bool(r.get("mic_caiu_no_padrao"))}
         except Exception as e:  # noqa: BLE001
             print(f"[controle] não leu o estado dos canais: {type(e).__name__}: {e}", flush=True)
             return {}
@@ -253,7 +254,8 @@ class Controle:
         return {"estado": e["estado"], "titulo": e["titulo"], "inicio": e["inicio"], "fim_previsto": e["fim_previsto"], "segundos": seg,
                 "evento_id": e["evento_id"], "sessao": e["sessao"], "job": e["job"], "assumida": e["assumida"],
                 "minha": minha and e["estado"] != "ocioso", "pausado": e["pausado"], "motivo_pausa": e["motivo_pausa"],
-                "canais": e.get("canais"), "avisos": e.get("avisos") or []}
+                "canais": e.get("canais"), "avisos": e.get("avisos") or [], "mic_nome": e.get("mic_nome") or "",
+                "mic_caiu_no_padrao": bool(e.get("mic_caiu_no_padrao"))}
 
     def _segundos(self, g: dict) -> int:
         """Tempo gravado até agora: desde o início, menos o tempo pausado (o contador da tela não avança em pausa)."""
