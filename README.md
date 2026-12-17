@@ -57,6 +57,8 @@ Outro programa local pode mandar o Aveia gravar sem nenhum clique: o servidor ca
 
 ## Dentro do Cockpit
 
+O Aveia também pode rodar dentro do Cockpit (mesmo processo e mesmo servidor, sem porta à parte): o Cockpit importa este `app.py` e chama `ao_subir(porta)` e `encerrar_motor()`. Sozinho (`iniciar.bat`) nada muda.
+
 A aba Aveia do Cockpit emoldura a tela em `http://127.0.0.1:<porta>/?cockpit=1`. Só a página `/` aceita moldura, e só de origem local (`frame-ancestors 'self'` mais `http://127.0.0.1:*`, `http://localhost:*` e `http://[::1]:*`; o resto segue com `X-Frame-Options: DENY`). Com `?cockpit=1`: gravar chama `POST /api/controle/iniciar-tela` (sem token, Origin local; corpo opcional `{titulo}`) e a captura é a do Python (microfone escolhido e áudio do computador), assumida pela página como na gravação automática; a lista de microfones vem de `GET /api/microfones`, o teste de `POST /api/microfones/testar` (mede o pico por cerca de 2 s, sem som); "Processamento" e "Capturar o áudio do computador" ficam escondidos. No navegador comum nada disso muda.
 
 ## Privacidade

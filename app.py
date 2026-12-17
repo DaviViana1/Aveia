@@ -850,22 +850,48 @@ def _escolher_porta() -> tuple[int | None, bool]:
     return None, False
 
 
-def _sair_ja(codigo: int = 0) -> None:
-    """Ctrl+C: o uvicorn para o servidor, mas as threads de trabalho (transcrição, IA) não são daemon e seguram o processo até o
-    trabalho em curso acabar (minutos numa gravação longa), e o console parece travado. Cancela o que ainda está na fila e sai
-    de uma vez. O que estava sendo transcrito se perde, mas o áudio fica guardado no navegador ("Tentar de novo")."""
+def encerrar_motor() -> None:
+    """Desliga o que o servidor deixou de pé: para a captura em curso (o WAV em disco fica e é recuperado na próxima subida),
+    apaga o controle.json desta instância e cancela o que ainda está na fila. Usado por `_sair_ja` e pelo Cockpit (que
+    roda este app dentro do próprio processo)."""
     controle.encerrar()
     controle_mod.apagar_arquivo_controle()
     fila.shutdown(wait=False, cancel_futures=True)
     fila_ia.shutdown(wait=False, cancel_futures=True)
+
+
+def _sair_ja(codigo: int = 0) -> None:
+    """Ctrl+C: o uvicorn para o servidor, mas as threads de trabalho (transcrição, IA) não são daemon e seguram o processo até o
+    trabalho em curso acabar (minutos numa gravação longa), e o console parece travado. Cancela o que ainda está na fila e sai
+    de uma vez. O que estava sendo transcrito se perde, mas o áudio fica guardado no navegador ("Tentar de novo")."""
+    encerrar_motor()
     print("Aveia encerrado.", flush=True)
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(codigo)
 
 
-def principal() -> None:
+def ao_subir(porta: int, recuperar: bool = True) -> None:
+    """Passos de subida que valem para qualquer programa que sirva este `app` (o `principal()` abaixo e o Cockpit): grava o
+    controle.json (porta, token e pid), recupera gravação automática interrompida e aquece o modelo Whisper. Não abre navegador
+    nem sobe o servidor."""
     global PORTA
+    PORTA = porta
+    try:
+        controle_mod.gravar_arquivo_controle(porta, TOKEN_CONTROLE)
+    except OSError as e:
+        print(f"Não foi possível gravar o controle.json (a gravação por controle fica sem endereço): {e}", flush=True)
+    # Gravação automática interrompida (processo morto no meio, ex.: espera do Windows): gera a nota do que ficou no disco.
+    # Numa thread, para não atrasar a subida; o trabalho pesado vai para a fila do Whisper.
+    if recuperar:
+        threading.Thread(target=controle.recuperar_pendentes, name="aveia-recuperar", daemon=True).start()
+    # Aquecimento do modelo Whisper só ao iniciar o servidor de verdade (importar `app` em testes não carrega o modelo).
+    # AVEIA_SEM_AQUECER=1 desliga. Assim o primeiro bloco ao vivo não espera o modelo carregar.
+    if not os.environ.get("AVEIA_SEM_AQUECER"):
+        pipeline.aquecer()
+
+
+def principal() -> None:
     horalog.instalar()   # cada linha do aveia.log com data e hora
     porta, ja_rodando = _escolher_porta()
     if porta is None:
@@ -878,18 +904,7 @@ def principal() -> None:
         _sair_ja(0)
     if porta != PORTA:
         print(f"A porta {PORTA} está em uso por outro programa: o Aveia abriu em http://127.0.0.1:{porta}", flush=True)
-    PORTA = porta
-    try:
-        controle_mod.gravar_arquivo_controle(porta, TOKEN_CONTROLE)
-    except OSError as e:
-        print(f"Não foi possível gravar o controle.json (a gravação por controle fica sem endereço): {e}", flush=True)
-    # Gravação automática interrompida (processo morto no meio, ex.: espera do Windows): gera a nota do que ficou no disco.
-    # Numa thread, para não atrasar a subida; o trabalho pesado vai para a fila do Whisper.
-    threading.Thread(target=controle.recuperar_pendentes, name="aveia-recuperar", daemon=True).start()
-    # Aquecimento do modelo Whisper só ao iniciar o servidor de verdade (importar `app` em testes não carrega o modelo).
-    # AVEIA_SEM_AQUECER=1 desliga. Assim o primeiro bloco ao vivo não espera o modelo carregar.
-    if not os.environ.get("AVEIA_SEM_AQUECER"):
-        pipeline.aquecer()
+    ao_subir(porta)
     if not os.environ.get("AVEIA_SEM_NAVEGADOR"):
         threading.Timer(1.2, lambda: webbrowser.open(f"http://127.0.0.1:{PORTA}")).start()
     # timeout_graceful_shutdown: o navegador pode manter conexões abertas; não espera por elas mais que alguns segundos.
