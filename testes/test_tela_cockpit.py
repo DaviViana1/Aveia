@@ -149,3 +149,13 @@ class TestTela(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SemCaixasDoNavegador(unittest.TestCase):
+    def test_sem_alert_confirm_prompt(self):
+        """Regra do usuário (2026-12-17): nenhuma caixa alert/confirm/prompt do navegador no Aveia."""
+        import re
+        for nome in ("index.html", "mic.js", "nomes.js", "motion.js"):
+            texto = (RAIZ / "static" / nome).read_text(encoding="utf-8")
+            self.assertEqual(re.findall(r"(?<![.\w])(?:window\.)?(?:alert|confirm|prompt)\(", texto), [], nome)
+

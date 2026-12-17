@@ -64,7 +64,7 @@ class ResumoEditavel(unittest.TestCase):
         g = funcao("gerarResumo")
         self.assertIn("if (alvo.resumo?.editado) {", g)
         self.assertIn("if (automatico) return;", g, "a IA automática nunca troca texto editado")
-        self.assertIn("confirm('Você editou este resumo.", g, "Refazer pergunta antes")
+        self.assertNotIn("confirm(", g, "Refazer não pede confirmação (sem caixas do navegador)")
         self.assertIn("alvo.resumoAnterior = alvo.resumo", g, "guarda a versão anterior")
         self.assertIn("gerarResumo(alvo, true)", HTML)
         self.assertIn("function desfazerRefazer()", HTML)
@@ -110,9 +110,9 @@ class IdentificacaoPeloChat(unittest.TestCase):
         self.assertLess(a, HTML.index("const iaAutomatica = iaPode();"))
         self.assertLess(a, HTML.index("identificarLocutores(alvo).finally"))
 
-    def test_nome_definido_a_mao_pede_confirmacao_e_ambiguidade_pergunta(self):
+    def test_nome_definido_a_mao_troca_direto_e_ambiguidade_pergunta(self):
         f = funcao("atribuirNome")
-        self.assertIn("nome que você definiu. Trocar por", f)
+        self.assertNotIn("confirm(", f, "sem caixas do navegador: troca e mescla direto")
         self.assertIn("mesclarLocutores(n, rotulo, outro)", f)
         self.assertIn("perguntarLocutor(", funcao("aplicarIdentificacoes"))
 

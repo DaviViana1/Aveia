@@ -853,8 +853,7 @@
                 if (v === nomeDe(n, f.locutor)) return;
                 const outro = v && rotulos(n).find(r => r !== f.locutor && nomeDe(n, r).toLowerCase() === v.toLowerCase());
                 if (outro) {
-                    if (confirm(`Mesclar "${nomeDe(n, f.locutor)}" com "${nomeDe(n, outro)}"? Todas as falas passam a ser de "${nomeDe(n, outro)}".`)) mesclarLocutores(n, f.locutor, outro);
-                    else renderTranscricao();
+                    mesclarLocutores(n, f.locutor, outro);
                     return;
                 }
                 const antigos = Nomes.nomesDoRotulo(n, f.locutor);
@@ -1414,8 +1413,6 @@
         function excluirNota(id = state.atual) {
             const alvo = state.notes.find(n => n.id === id); if (!alvo) return;
             if (estado !== 'ocioso' && id === state.atual) return aviso('Aguarde a gravação terminar', true);
-            const arquivosDisco = alvo.base ? '\n\nO áudio, a transcrição e a análise dela na pasta gravacoes/ também serão apagados.' : '';
-            if (!confirm(`Excluir a nota "${alvo.titulo.trim() || 'Nova nota'}"?${arquivosDisco}`)) return;
             const i = state.notes.indexOf(alvo);
             state.notes.splice(i, 1);
             if (alvo.base) fetch('/api/arquivos/' + encodeURIComponent(alvo.base), { method: 'DELETE' }).catch(() => aviso('Não consegui apagar os arquivos da nota em gravacoes/', true));
@@ -1475,12 +1472,6 @@
         // na hora de gravar, porque o seletor de tela do navegador exige a ativação do clique e um confirm a gastaria.
         const avisoSistemaVisto = () => { try { return localStorage.getItem('aveia.aviso-sistema') === '1'; } catch { return false; } };
         $('cfg-audiosistema').addEventListener('change', e => {
-            if (e.target.checked && !avisoSistemaVisto()) {
-                if (!confirm('Você vai gravar o áudio do computador. Avise os participantes da chamada. Em dúvida sobre a regra que vale para você, consulte um advogado.')) {
-                    e.target.checked = false; state.cfg.audioSistema = false; salvar(); return;
-                }
-                try { localStorage.setItem('aveia.aviso-sistema', '1'); } catch {}
-            }
             state.cfg.audioSistema = e.target.checked; salvar();
         });
 
@@ -1640,7 +1631,6 @@
         });
         async function apagarTudo() {
             if (estado !== 'ocioso') return aviso('Aguarde a gravação terminar', true);
-            if (!confirm('Apagar tudo?\n\nIsso apaga as notas deste navegador E os arquivos de áudio e transcrição guardados no disco. Não dá para desfazer.\n\nUse Exportar tudo antes, se quiser uma cópia.')) return;
             let removidos = 0;
             try {
                 const r = await fetch('/api/apagar-tudo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmar: true }) });
@@ -2086,7 +2076,7 @@
                 botao('Baixar áudio', () => {
                     const a = el('a'); a.href = URL.createObjectURL(reg.arquivo); a.download = reg.nomeArquivo || 'gravacao.webm'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
                 });
-                botao('Descartar', async () => { if (confirm('Descartar esta gravação? O áudio será apagado e não poderá ser recuperado.')) { await BD.apagar(reg.id); mostrarPendentes(); } }, 'text-framboesa/80 hover:text-framboesa');
+                botao('Descartar', async () => { await BD.apagar(reg.id); mostrarPendentes(); }, 'text-framboesa/80 hover:text-framboesa');
                 box.appendChild(linha);
             });
         }
@@ -2352,7 +2342,7 @@
         // ---------- Resumo editável (como um bloco de notas) ----------
         // Cada pedaço de texto do resumo é editável no próprio lugar: sem botão de editar, sem caixa, sem trocar de fonte. Texto simples
         // (`plaintext-only`; no navegador sem ele, colar é limpo para texto): nada digitado vira HTML. Grava sozinho, em silêncio.
-        // `resumo.editado` marca que a pessoa mexeu: a IA automática não sobrescreve e Refazer pergunta antes.
+        // `resumo.editado` marca que a pessoa mexeu: a IA automática não sobrescreve; Refazer troca direto (o anterior fica no desfazer).
         const EDITAVEL = (() => { try { const d = document.createElement('div'); d.contentEditable = 'plaintext-only'; return d.contentEditable === 'plaintext-only'; } catch { return false; } })();
         let focoPendente = null;      // { chave, pos }: devolve o cursor depois de redesenhar (pos Infinity = no fim)
         let salvarResumoTimer = 0;
@@ -2440,9 +2430,8 @@
             if (!iaLigada()) return aviso('IA desligada nos Ajustes', true);
             if (!alvo.falas.length) return aviso('Grave algo primeiro', true);
             if (gerandoIds.has(alvo.id)) return;
-            if (alvo.resumo?.editado) {   // texto que a pessoa mexeu: a IA nunca o troca sozinha; Refazer pergunta antes
+            if (alvo.resumo?.editado) {   // texto que a pessoa mexeu: a IA nunca o troca sozinha; Refazer troca direto
                 if (automatico) return;
-                if (!confirm('Você editou este resumo. Refazer o substitui por um novo. O resumo atual fica guardado e dá para voltar com o botão de desfazer. Refazer?')) return;
             }
             gerandoIds.add(alvo.id);
             if (alvo.id === state.atual) renderResumo();
@@ -2587,12 +2576,10 @@
             const atual = (n.nomes[rotulo] || '').trim();
             const outro = rotulos(n).find(r => r !== rotulo && nomeDe(n, r).toLowerCase() === nome.toLowerCase());
             if (outro) {
-                if (!confirm(`"${nome}" já é outro locutor. São a mesma pessoa? Mesclar os dois.`)) return false;
                 mesclarLocutores(n, rotulo, outro);
                 return true;
             }
             const manual = atual && !ehSugerido(n, rotulo);
-            if (manual && atual.toLowerCase() !== nome.toLowerCase() && !confirm(`${rotulo} já se chama "${atual}", nome que você definiu. Trocar por "${nome}"?`)) return false;
             const antigos = Nomes.nomesDoRotulo(n, rotulo);
             definirNomeManual(n, rotulo, nome);   // vira nome do usuário: a IA não o sobrescreve
             propagarNome(n, rotulo, antigos, nome);
