@@ -341,7 +341,7 @@ class TestArquivos(unittest.TestCase):
         linhas = arquivos.texto_analise("Reunião", "base", r).split("\n")
         i = linhas.index("## Destaques")
         self.assertEqual(linhas[i - 2:i], ["Narrativa.", ""])   # logo depois do resumo
-        self.assertEqual(linhas[i + 1], "- **[00:00:45] Ponto importante** — A integração foi aprovada.")
+        self.assertEqual(linhas[i + 1], "- **[00:00:45] Ponto importante**: A integração foi aprovada.")
         self.assertEqual(linhas[i + 2], "- **[01:02:05] Sem frase**")
         self.assertEqual(linhas[i + 3], ""); self.assertEqual(linhas[i + 4], "## Pontos-chave")
         self.assertNotIn("## Destaques", arquivos.texto_analise("Reunião", "base", {"resumo": "x", "destaques": []}))

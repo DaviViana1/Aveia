@@ -7,9 +7,9 @@
 
 `<base>` (AAAAMMDD-HHMMSS-titulo) é o mesmo nas três pastas e é escolhido pela interface, uma vez por nota.
 
-Cada pasta guarda no máximo LIMITE arquivos. Passou disso, nada é apagado nem trocado: a nota segue só
-no navegador (localStorage) e o áudio é descartado, como era antes. Reescrever um arquivo que já existe
-(ex.: a transcrição com os nomes dos locutores atualizados) não ocupa vaga nova.
+Cada pasta guarda no máximo LIMITE arquivos. Chegou ao limite, o arquivo mais antigo da pasta (pela data de
+modificação) é apagado em silêncio e o novo é gravado no lugar. Só a pasta de destino é mexida. Reescrever um
+arquivo que já existe (ex.: a transcrição com os nomes dos locutores atualizados) não ocupa vaga nova.
 Excluir a nota na interface apaga os arquivos dela (`apagar`), liberando as vagas.
 """
 from __future__ import annotations
@@ -41,21 +41,30 @@ def criar_pastas(raiz: Path) -> None:
         (raiz / nome).mkdir(parents=True, exist_ok=True)
 
 
-def _ha_vaga(pasta: Path, destino: Path) -> bool:
-    if destino.exists():   # reescrever o mesmo arquivo não ocupa vaga
-        return True
-    return sum(1 for f in pasta.iterdir() if f.is_file()) < LIMITE
+def _abrir_vaga(pasta: Path, destino: Path) -> None:
+    """Pasta no limite: apaga os mais antigos (data de modificação) até sobrar vaga. Reescrever o mesmo arquivo não ocupa vaga."""
+    if destino.exists():
+        return
+    def idade(f: Path) -> float:
+        try:
+            return f.stat().st_mtime
+        except OSError:
+            return 0.0
+    arquivos = sorted((f for f in pasta.iterdir() if f.is_file() and f.suffix != ".tmp"), key=idade)
+    for f in arquivos[:max(0, len(arquivos) - LIMITE + 1)]:
+        f.unlink(missing_ok=True)
 
 
 def guardar_audio(raiz: Path, origem: Path, base: str, parte: int) -> bool:
-    """Move o áudio pendente para Áudio/. False se a pasta está cheia (o chamador apaga o áudio)."""
+    """Move o áudio pendente para Áudio/, abrindo vaga (apagando o mais antigo) se a pasta está no limite. False só se não há áudio pendente."""
     nome = base if parte <= 1 else f"{base}-{parte}"
     pasta = raiz / PASTAS["audio"]
     destino = pasta / (nome + origem.suffix)
     with _trava:
         pasta.mkdir(parents=True, exist_ok=True)
-        if not origem.exists() or not _ha_vaga(pasta, destino):
+        if not origem.exists():
             return False
+        _abrir_vaga(pasta, destino)
         os.replace(origem, destino)
     return True
 
@@ -65,8 +74,7 @@ def _gravar(raiz: Path, chave: str, base: str, extensao: str, conteudo: str) -> 
     destino = pasta / (base + extensao)
     with _trava:
         pasta.mkdir(parents=True, exist_ok=True)
-        if not _ha_vaga(pasta, destino):
-            return False
+        _abrir_vaga(pasta, destino)
         temporario = destino.with_name(destino.name + ".tmp")
         temporario.write_text(conteudo, encoding="utf-8")
         os.replace(temporario, destino)
@@ -106,7 +114,7 @@ def texto_analise(titulo: str, base: str, r: dict) -> str:
     if r.get("destaques"):
         linhas.append("## Destaques")
         for d in r["destaques"]:
-            texto = f" — {d['texto']}" if d.get("texto") else ""
+            texto = f": {d['texto']}" if d.get("texto") else ""
             linhas.append(f"- **[{_hms(d.get('t', 0))}] {d.get('marca', '')}**{texto}")
         linhas.append("")
     if r.get("topicos"):
@@ -114,7 +122,7 @@ def texto_analise(titulo: str, base: str, r: dict) -> str:
     if r.get("capitulos"):
         linhas.append("## Linha do tempo")
         for c in r["capitulos"]:
-            resumo = f" — {c['resumo']}" if c.get("resumo") else ""
+            resumo = f": {c['resumo']}" if c.get("resumo") else ""
             linhas.append(f"- **[{_hms(c.get('inicio', 0))}] {c.get('titulo', '')}**{resumo}")
         linhas.append("")
     if r.get("decisoes"):
