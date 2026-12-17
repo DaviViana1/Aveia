@@ -12,7 +12,7 @@ import uuid
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import uvicorn
@@ -39,7 +39,7 @@ def _carregar_env(caminho: Path) -> None:
 
 _carregar_env(PASTA / ".env")
 
-from transcritor import aovivo, arquivos, controle as controle_mod, horalog, ia, metricas, motores, perfil_pc, pipeline, preferencias, resumo, titulo  # noqa: E402  (depois do .env, que define a chave)
+from transcritor import aovivo, arquivos, captura, controle as controle_mod, horalog, ia, metricas, motores, perfil_pc, pipeline, preferencias, resumo, titulo  # noqa: E402  (depois do .env, que define a chave)
 from transcritor import audio as preproc  # noqa: E402  (pré-processamento: se ligado, o modo ao vivo é recusado)
 from transcritor.pipeline import transcrever  # noqa: E402
 
@@ -96,6 +96,9 @@ MAX_UPLOAD = int(float(os.environ.get("AVEIA_MAX_UPLOAD_MB") or 1024) * 1024 * 1
 MAX_JSON = 5 * 1024 * 1024
 _CABECALHOS_SEGUROS = {"X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'",
                        "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"}
+# A tela (só `/`) pode ser emoldurada por páginas locais (o Cockpit, que mostra o Aveia numa aba): `X-Frame-Options` não aceita
+# lista, então sai dela; vale o `frame-ancestors` com as origens locais. Qualquer outro site continua barrado.
+_FRAME_LOCAL = "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*"
 
 
 def _nome_do_host(valor: str) -> str:
@@ -136,6 +139,13 @@ async def _so_local(request: Request, call_next):
         except ValueError:
             return _recusa("Content-Length inválido.", 400)
     resposta = await call_next(request)
+    if request.url.path == "/" and request.method in ("GET", "HEAD"):
+        resposta.headers["Content-Security-Policy"] = _FRAME_LOCAL
+        if "x-frame-options" in resposta.headers:
+            del resposta.headers["x-frame-options"]
+        resposta.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resposta.headers.setdefault("Referrer-Policy", "no-referrer")
+        return resposta
     for k, v in _CABECALHOS_SEGUROS.items():
         resposta.headers.setdefault(k, v)
     return resposta
@@ -306,6 +316,38 @@ async def api_controle_parar_tela(request: Request):
     if (negado := _sem_origem_local(request)) is not None:
         return negado
     return await run_in_threadpool(controle.parar, "tela")
+
+
+@app.post("/api/controle/iniciar-tela")
+async def api_controle_iniciar_tela(request: Request):
+    """{titulo?}: botão Gravar da tela dentro do Cockpit, sem token. Inicia a mesma captura da gravação automática (microfone
+    escolhido e áudio do computador); a página assume a gravação pelo painel, como faz com a automática."""
+    if (negado := _sem_origem_local(request)) is not None:
+        return negado
+    c = await _campos(request)
+    titulo = " ".join(str(c.get("titulo") or "").split())[:120]
+    dados = {"titulo": titulo or "Gravação", "fim_previsto": (datetime.now() + timedelta(hours=12)).isoformat(timespec="seconds")}
+    codigo, corpo = await run_in_threadpool(controle.iniciar, dados)
+    return JSONResponse(corpo, status_code=codigo)
+
+
+@app.get("/api/microfones")
+async def api_microfones():
+    """Nomes dos microfones que a captura do Python enxerga (só leitura, local, sem token)."""
+    return {"microfones": await run_in_threadpool(captura.listar_microfones)}
+
+
+@app.post("/api/microfones/testar")
+async def api_microfones_testar(request: Request):
+    """{nome}: abre o microfone escolhido por cerca de 2 s e devolve o pico em dBFS. Não reproduz som nem grava arquivo."""
+    if (negado := _sem_origem_local(request)) is not None:
+        return negado
+    c = await _campos(request)
+    nome = c.get("nome", "")
+    if not preferencias.nome_valido(nome):
+        return JSONResponse({"ok": False, "motivo": "nome"}, status_code=400)
+    r = await run_in_threadpool(captura.testar_microfone, nome)
+    return JSONResponse(r, status_code=200 if r.get("ok") else 503)
 
 
 @app.post("/api/controle/pausar-tela")

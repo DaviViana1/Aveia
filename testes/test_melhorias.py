@@ -138,7 +138,7 @@ class ServidorLocalTest(unittest.TestCase):
         self.assertEqual(r.status_code, 413)
 
     def test_cabecalhos_de_seguranca_e_sem_docs(self):
-        r = self.cli.get("/")
+        r = self.cli.get("/api/ia")   # a tela (/) pode ser emoldurada por origem local; o resto segue barrado (ver test_tela_cockpit)
         self.assertEqual(r.headers["X-Frame-Options"], "DENY")
         self.assertIn("frame-ancestors 'none'", r.headers["Content-Security-Policy"])
         for rota in ("/docs", "/redoc", "/openapi.json"):

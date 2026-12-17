@@ -148,10 +148,11 @@ class CabecalhoFlutuante(unittest.TestCase):
         self.assertIn("scroll-padding-top: 5rem", HTML, "âncoras e rolagens automáticas não ficam cobertas")
         self.assertIn("top: 5rem; max-height: calc(100vh - 12rem)", HTML, "a transcrição fixa do desktop larga desce junto")
 
-    def test_ajustes_alinha_com_o_miolo(self):
+    def test_ajustes_sobe_acima_do_rodape(self):
         tag = re.search(r'<div id="ajustes"[^>]*class="([^"]*)"', HTML).group(1)
-        self.assertIn("right-4 sm:right-8", tag)
-        self.assertIn("top-[3.75rem]", tag, "abre logo abaixo da barra de 3.5rem")
+        self.assertIn("fixed inset-x-0 mx-auto", tag)
+        self.assertIn("bottom-[4.75rem]", tag, "abre logo acima do rodapé flutuante")
+        self.assertIn("max-w-[calc(100vw-1.5rem)]", tag, "no celular cabe na largura, sem rolagem lateral")
 
     def test_camadas_coerentes(self):
         # toast (40) e modal de pergunta (50) acima do cabeçalho (25), que fica acima do rodapé e do chat (20); menu (30) não o cobre.

@@ -1,4 +1,4 @@
-/* Aveia — captação de microfone: constraints, medidor de nível, avisos de qualidade, gravação em pedaços
+/* Aveia - captação de microfone: constraints, medidor de nível, avisos de qualidade, gravação em pedaços
  * (IndexedDB), Wake Lock e recuperação de gravações interrompidas.
  *
  * Exposto como `window.Mic`. Depende só de DOM/Web APIs; a interface (index.html) liga as peças:
@@ -289,7 +289,7 @@
     }
 
     /* Cria o MediaRecorder e já liga a gravação em pedaços: a cada 2 s o pedaço vai para o IndexedDB.
-     * Retorna { recorder, id, ext, finalizar(blob, duracao) } — `finalizar` deve ser chamado depois de a gravação
+     * Retorna { recorder, id, ext, finalizar(blob, duracao) } - `finalizar` deve ser chamado depois de a gravação
      * estar guardada como "pendente" (apaga os pedaços). */
     function gravador(stream, notaId, aoDados, canais) {
         const tipo = escolherTipo();
@@ -332,6 +332,10 @@
         return n;
     }
 
+    // Dentro do Cockpit (?cockpit=1) a captura é a do Python: a lista, a escolha e o teste do microfone vêm do servidor.
+    let COCKPIT = false;
+    try { COCKPIT = new URLSearchParams(location.search).get('cockpit') === '1'; } catch {}
+
     // ---------------------------------------------------------------- Ajustes: testar microfone + perfil
     function iniciarAjustes(cfg, salvar, aoMudar) {
         const sel = $('cfg-mic');
@@ -339,17 +343,20 @@
         const bloco = document.createElement('div');
         bloco.id = 'mic-extra'; bloco.className = 'space-y-2';
         bloco.innerHTML =
-            '<label class="block"><span class="text-[11px] font-semibold uppercase tracking-wider text-amendoa">Processamento do navegador</span>' +
-            '<select id="cfg-mic-perfil" class="mt-1 w-full rounded-xl bg-aveia/70 px-3 py-2 text-sm outline-none border border-transparent focus:border-amendoa/40"></select></label>' +
+            (COCKPIT ? '' : '<label class="block"><span class="text-[11px] font-semibold uppercase tracking-wider text-amendoa">Processamento</span>' +
+            '<select id="cfg-mic-perfil" class="mt-1 w-full rounded-xl bg-aveia/70 px-3 py-2 text-sm outline-none border border-transparent focus:border-amendoa/40"></select></label>') +
             '<div class="flex items-center gap-2"><button id="mic-testar" class="text-xs font-medium text-mirtilo/70 hover:text-mirtilo inline-flex items-center gap-1.5 shrink-0"><i class="ph ph-waveform"></i><span>Testar microfone</span></button>' +
             '<div class="flex-1 h-2 rounded-full bg-mirtilo/10 overflow-hidden"><div id="mic-medidor" class="h-full w-0 rounded-full bg-amendoa transition-[width] duration-100"></div></div></div>' +
-            '<p id="mic-teste-txt" class="text-[11px] leading-snug text-mirtilo/50 hidden"></p>';
+            '<p id="mic-teste-txt" class="text-[11px] leading-snug text-mirtilo/60 hidden"></p>';
         sel.closest('label').after(bloco);
         const ps = $('cfg-mic-perfil');
-        Object.entries(PERFIS).forEach(([k, p]) => ps.appendChild(new Option(p.rotulo, k)));
-        ps.value = PERFIS[cfg.micPerfil] ? cfg.micPerfil : PERFIL_PADRAO;
-        ps.addEventListener('change', () => { cfg.micPerfil = ps.value; salvar(); });
-        $('mic-testar').addEventListener('click', () => testar(cfg));
+        if (ps) {
+            Object.entries(PERFIS).forEach(([k, p]) => ps.appendChild(new Option(p.rotulo, k)));
+            ps.value = PERFIS[cfg.micPerfil] ? cfg.micPerfil : PERFIL_PADRAO;
+            ps.addEventListener('change', () => { cfg.micPerfil = ps.value; salvar(); });
+        }
+        $('mic-testar').addEventListener('click', () => (COCKPIT ? testarServidor() : testar(cfg)));
+        if (COCKPIT) { sel.addEventListener('change', () => enviarMicrofone(sel.value)); return; }
         sel.addEventListener('change', () => { cfg.micRotulo = sel.selectedOptions[0]?.text || ''; salvar(); enviarMicrofone(sel.value ? cfg.micRotulo : ''); });
     }
 
@@ -383,7 +390,7 @@
         const onda = new Float32Array(an.fftSize);
         let pico = -120, t0 = performance.now(), picoMax = 0, sat = 0, n = 0;
         btn.querySelector('span').textContent = 'Parar teste';
-        txt.textContent = 'Fale normalmente por alguns segundos: ' + (s.getAudioTracks()[0].label || 'microfone padrão');
+        txt.textContent = 'Ouvindo...';
         const id = setInterval(() => {
             an.getFloatTimeDomainData(onda);
             let p = 0, c = 0; for (const v of onda) { const a = Math.abs(v); if (a > p) p = a; if (a >= 0.99) c++; }
@@ -400,15 +407,48 @@
         } };
     }
     function veredito(picoDb, fracSat) {
-        if (picoDb < -65) return 'Nenhum som detectado. Confira se o microfone está ligado e é o dispositivo certo.';
-        if (fracSat > 0.05) return `Pico ${picoDb.toFixed(0)} dBFS: o som está estourando. Afaste-se do microfone ou reduza o volume de entrada.`;
-        if (picoDb < -30) return `Pico ${picoDb.toFixed(0)} dBFS: volume baixo. Aproxime-se ou aumente o volume de entrada no sistema.`;
-        return `Pico ${picoDb.toFixed(0)} dBFS: nível bom.`;
+        if (picoDb < -65) return 'Sem som';
+        if (fracSat > 0.05) return `${picoDb.toFixed(0)} dBFS: estourando`;
+        if (picoDb < -30) return `${picoDb.toFixed(0)} dBFS: baixo`;
+        return `${picoDb.toFixed(0)} dBFS: bom`;
+    }
+    // Teste pelo servidor (Cockpit): o Python abre o microfone escolhido por cerca de 2 s e devolve o pico. Não toca som.
+    let testandoServidor = false;
+    async function testarServidor() {
+        if (testandoServidor) return;
+        const txt = $('mic-teste-txt'), med = $('mic-medidor');
+        testandoServidor = true; txt.classList.remove('hidden'); txt.textContent = 'Ouvindo...';
+        try {
+            const r = await fetch('/api/microfones/testar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nome: $('cfg-mic').value || '' }) });
+            const j = await r.json().catch(() => ({}));
+            if (!r.ok || !j.ok) { txt.textContent = 'Microfone indisponível'; return; }
+            med.style.width = Math.max(0, Math.min(100, (j.pico_db + 60) / 60 * 100)) + '%';
+            med.className = 'h-full rounded-full transition-[width] duration-100 ' + (j.pico_db > -3 ? 'bg-framboesa' : j.pico_db < -45 ? 'bg-mirtilo/30' : 'bg-amendoa');
+            txt.textContent = veredito(j.pico_db, j.pico_db > -1 ? 1 : 0);
+        } catch { txt.textContent = 'Aveia fora do ar'; }
+        finally { testandoServidor = false; }
     }
 
     // ---------------------------------------------------------------- lista de dispositivos
     /* Preenche o <select>. Os rótulos só existem depois de uma permissão: se vierem vazios, pede uma vez. */
+    // Cockpit: nomes que a captura do Python enxerga; a escolha vale a do servidor (preferência guardada), sem pedir permissão ao navegador.
+    async function listarServidor(sel) {
+        const norm = t => String(t || '').toLowerCase().replace(/^(padr[aã]o|default|comunica[cç][õo]es|communications) - /, '').trim();
+        try {
+            const [lista, pref] = await Promise.all([
+                fetch('/api/microfones', { cache: 'no-store' }).then(r => r.json()),
+                fetch('/api/preferencias/microfone', { cache: 'no-store' }).then(r => r.json()).catch(() => ({})),
+            ]);
+            const nomes = lista.microfones || [];
+            sel.replaceChildren(new Option('Padrão do sistema', ''));
+            nomes.forEach(n => sel.appendChild(new Option(n, n)));
+            const p = norm(pref.nome);
+            const achado = p && nomes.find(n => norm(n) === p || norm(n).startsWith(p) || p.startsWith(norm(n)));
+            sel.value = achado || '';
+        } catch { sel.replaceChildren(new Option('Padrão do sistema', '')); }
+    }
     async function listar(sel, cfg) {
+        if (COCKPIT) return listarServidor(sel);
         try {
             if (!navigator.mediaDevices?.enumerateDevices) throw Object.assign(new Error(), { name: 'SecurityError' });
             let devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput');
@@ -432,7 +472,7 @@
 
     window.Mic = {
         PERFIS, enviarMicrofone, anunciarMicrofone, abrir, abrirSistema, monitorar, gravador, recuperar, listar, explicarErro, iniciarAjustes, testar, escolherTipo,
-        CANAIS_MIC_SISTEMA,
+        CANAIS_MIC_SISTEMA, cockpit: COCKPIT,
         parar: pararMonitor, mostrarErro,
         usarAviso: fn => { notificar = fn; },
         nivel: () => monitor ? monitor.nivel : null,

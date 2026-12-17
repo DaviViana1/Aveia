@@ -139,10 +139,10 @@ class Navegador(unittest.TestCase):
             inicio = HTML.rindex(f"async function {dono}(", 0, usos[0])
             self.assertLess(usos[0] - inicio, 4500, f"{url} deve ficar dentro de {dono}")
 
-    def test_aviso_de_privacidade_so_nos_ajustes_nunca_solto_na_tela(self):
-        self.assertIn('id="iaauto-aviso"', HTML)   # dentro do painel de Ajustes
-        ajustes = HTML[HTML.index('<header'):HTML.index("<!-- Gravações que não terminaram")]
-        self.assertIn('id="iaauto-aviso"', ajustes, "o aviso fica no painel de Ajustes (ícone de configurações)")
+    def test_aviso_de_privacidade_so_como_dica_nunca_solto_na_tela(self):
+        self.assertNotIn('id="iaauto-aviso"', HTML, "o aviso não é mais texto no painel")
+        self.assertNotIn('id="iaauto-dica"', HTML)
+        self.assertIn("$('iaauto-rotulo').title = bloqueada", HTML, "o aviso vira só dica (title) no rótulo da IA")
         for banido in ('id="ia-aviso"', "mostrarAvisoIA", "avisoIAVisto", "desligarIADoAviso", "entendiAvisoIA"):
             self.assertNotIn(banido, HTML, "nenhum banner de aviso aparece sozinho")
 

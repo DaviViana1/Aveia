@@ -199,6 +199,85 @@ _SONDA = (
 )
 
 
+_SONDA_LISTA = (
+    "import json, pyaudiowpatch as p\n"
+    "pa = p.PyAudio()\n"
+    "try:\n"
+    "    w = pa.get_host_api_info_by_type(p.paWASAPI)\n"
+    "    nomes = []\n"
+    "    for k in range(pa.get_device_count()):\n"
+    "        d = pa.get_device_info_by_index(k)\n"
+    "        if d['hostApi'] == w['index'] and d['maxInputChannels'] > 0 and not d.get('isLoopbackDevice'):\n"
+    "            nomes.append(str(d['name']))\n"
+    "    print(json.dumps(nomes))\n"
+    "finally:\n"
+    "    pa.terminate()\n"
+)
+
+
+def listar_microfones(executar=None) -> list[str]:
+    """Nomes dos microfones (entradas WASAPI, sem loopback) que a captura do Python enxerga. Roda num processo à parte, que
+    não mexe nos fluxos de uma gravação em curso. Lista vazia se a captura não existir nesta máquina."""
+    ok, _ = disponivel()
+    if executar is None and not ok:
+        return []
+    try:
+        if executar is None:
+            sem_janela = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            r = subprocess.run([sys.executable, "-c", _SONDA_LISTA], capture_output=True, text=True, timeout=10,
+                               creationflags=sem_janela)
+            saida = r.stdout
+        else:
+            saida = executar()
+        nomes = json.loads(saida.strip().splitlines()[-1])
+    except Exception:  # noqa: BLE001
+        return []
+    vistos: list[str] = []
+    for n in nomes:
+        if isinstance(n, str) and n.strip() and n not in vistos:
+            vistos.append(n)
+    return vistos
+
+
+def testar_microfone(nome: str, fabrica=None, duracao_s: float = 2.0, dormir=time.sleep) -> dict:
+    """Abre o microfone escolhido (`nome`; vazio = padrão do Windows) por `duracao_s` e devolve o pico em dBFS. Só mede:
+    não grava arquivo nem reproduz som."""
+    proprio = fabrica is None
+    if proprio:
+        ok, motivo = disponivel()
+        if not ok:
+            return {"ok": False, "motivo": "captura-indisponivel", "detalhe": motivo}
+    try:
+        fab = fabrica if fabrica is not None else FabricaWasapi()
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "motivo": "captura-falhou", "detalhe": type(e).__name__}
+    d = None
+    try:
+        d = fab.abrir_mic_nomeado(nome) if nome else None
+        usou_padrao = d is None
+        if d is None:
+            d = fab.abrir("mic")
+        if d is None:
+            return {"ok": False, "motivo": "microfone"}
+        pico = 0.0
+        restante = duracao_s
+        while restante > 0:
+            dormir(0.1)
+            restante -= 0.1
+            x = d.ler()
+            if len(x):
+                pico = max(pico, float(np.max(np.abs(x))))
+        db = round(20 * float(np.log10(max(pico, 1e-6))), 1)
+        return {"ok": True, "pico_db": db, "padrao": usou_padrao}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "motivo": "captura-falhou", "detalhe": type(e).__name__}
+    finally:
+        if d is not None:
+            d.fechar()
+        if proprio:
+            fab.encerrar()
+
+
 class _DispositivoWasapi:
     """Fluxo de entrada do PortAudio (WASAPI, MME ou DirectSound), mono por média dos canais."""
 

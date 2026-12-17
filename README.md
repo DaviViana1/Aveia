@@ -22,7 +22,7 @@ Pré-requisitos mínimos (conferidos pelo `iniciar.bat`): 4 GB de memória (8 GB
 
 ## Usar
 
-Gravar: botão vermelho. Importar: ícone de upload. Renomear locutor: clique no nome (usar o nome de outro mescla os dois). Exportar: `.txt`, `.srt` e `.vtt`. Ajustes: microfone, idioma, número de locutores, glossário, áudio do computador, motor e IA.
+Gravar: botão vermelho. Importar: ícone de upload. Renomear locutor: clique no nome (usar o nome de outro mescla os dois). Exportar: `.txt`, `.srt` e `.vtt`. Ajustes (ícone no rodapé flutuante, só rótulos e controles): microfone, idioma, número de locutores, glossário, áudio do computador (vem marcado), motor e IA.
 
 **Modelo da IA (comparação de 2026-11-21, chamadas reais, texto sintético do projeto):** `gemini-3.1-flash-lite` contra `gemini-3.5-flash-lite`, 3 repetições de 33 casos de nomes e 9 de destaques, 1 repetição de títulos e resumos . Nomes: precisão 1,0 nos dois; revocação 0,92 nas 3 rodadas do 3.1 (estável) contra 0,96, 0,96 e 0,84 do 3.5. Destaques: 27 de 27 exatos (3.1) contra 25 de 27 (3.5). Custo das 129 chamadas: US$ 0,072 contra US$ 0,105. Mediana por chamada: 1,3 s contra 1,2 s. Títulos e resumos válidos nos dois. Repetir: `testes/comparar_modelos_gemini.py`.
 
@@ -54,6 +54,10 @@ Outro programa local pode mandar o Aveia gravar sem nenhum clique: o servidor ca
 - Sucesso apaga o WAV temporário de `gravacoes/` (`AVEIA_CONTROLE_GUARDAR_AUDIO=1` mantém). `AVEIA_NOME_USUARIO` dá nome ao canal do microfone.
 - Nomes pelo Teams: `.venv\Scripts\python -m transcritor.alinhar_teams <pasta_saida> <arquivo.vtt>`.
 - Diagnóstico dos dispositivos: `.venv\Scripts\python -m transcritor.captura --testar`.
+
+## Dentro do Cockpit
+
+A aba Aveia do Cockpit emoldura a tela em `http://127.0.0.1:<porta>/?cockpit=1`. Só a página `/` aceita moldura, e só de origem local (`frame-ancestors 'self'` mais `http://127.0.0.1:*`, `http://localhost:*` e `http://[::1]:*`; o resto segue com `X-Frame-Options: DENY`). Com `?cockpit=1`: gravar chama `POST /api/controle/iniciar-tela` (sem token, Origin local; corpo opcional `{titulo}`) e a captura é a do Python (microfone escolhido e áudio do computador), assumida pela página como na gravação automática; a lista de microfones vem de `GET /api/microfones`, o teste de `POST /api/microfones/testar` (mede o pico por cerca de 2 s, sem som); "Processamento" e "Capturar o áudio do computador" ficam escondidos. No navegador comum nada disso muda.
 
 ## Privacidade
 

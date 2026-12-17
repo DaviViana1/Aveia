@@ -158,89 +158,8 @@
             <button onclick="baixar('txt')" class="w-8 h-8 rounded-full flex items-center justify-center text-mirtilo/60 hover:text-mirtilo hover:bg-mirtilo/5 transition-all" title="Baixar">
                 <i class="ph ph-download-simple text-lg"></i>
             </button>
-            <button onclick="alternarAjustes(event)" class="w-8 h-8 rounded-full flex items-center justify-center text-mirtilo/60 hover:text-mirtilo hover:bg-mirtilo/5 transition-all" title="Ajustes">
-                <i class="ph ph-sliders-horizontal text-lg"></i>
-            </button>
         </div>
 
-        <!-- Ajustes -->
-        <div id="ajustes" onclick="event.stopPropagation()" class="hidden absolute right-4 sm:right-8 top-[3.75rem] z-30 w-72 max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-5rem)] overflow-y-auto p-4 rounded-2xl bg-white shadow-[0_12px_40px_rgb(38,47,58,0.12)] border border-mirtilo/5 space-y-3 rise">
-            <label class="block">
-                <span class="text-[11px] font-semibold uppercase tracking-wider text-amendoa">Microfone</span>
-                <select id="cfg-mic" class="mt-1 w-full rounded-xl bg-aveia/70 px-3 py-2 text-sm outline-none border border-transparent focus:border-amendoa/40"></select>
-            </label>
-            <label class="block">
-                <span class="text-[11px] font-semibold uppercase tracking-wider text-amendoa">Idioma</span>
-                <select id="cfg-idioma" class="mt-1 w-full rounded-xl bg-aveia/70 px-3 py-2 text-sm outline-none border border-transparent focus:border-amendoa/40">
-                    <option value="pt">Português</option>
-                    <option value="en">Inglês</option>
-                    <option value="es">Espanhol</option>
-                    <option value="auto">Automático</option>
-                </select>
-            </label>
-            <label class="block">
-                <span class="text-[11px] font-semibold uppercase tracking-wider text-amendoa">Locutores</span>
-                <input id="cfg-locutores" type="number" min="0" max="12" class="mt-1 w-full rounded-xl bg-aveia/70 px-3 py-2 text-sm outline-none border border-transparent focus:border-amendoa/40" placeholder="0 = automático">
-            </label>
-            <label class="block">
-                <span class="text-[11px] font-semibold uppercase tracking-wider text-amendoa">Glossário (opcional)</span>
-                <textarea id="cfg-glossario" rows="2" maxlength="600" class="mt-1 w-full rounded-xl bg-aveia/70 px-3 py-2 text-sm outline-none border border-transparent focus:border-amendoa/40 resize-y" placeholder="Nomes e termos curtos, separados por vírgula ou linha"></textarea>
-                <span class="block mt-0.5 text-[11px] leading-snug text-mirtilo/50">Ajuda o Whisper local a acertar a grafia. Poucos termos; não corrige trechos perdidos.</span>
-            </label>
-            <label class="flex items-start gap-2.5 cursor-pointer">
-                <input id="cfg-aovivo" type="checkbox" class="mt-0.5 w-4 h-4 shrink-0 accent-amendoa cursor-pointer">
-                <span class="min-w-0">
-                    <span class="block text-[11px] font-semibold uppercase tracking-wider text-amendoa">Transcrever durante a gravação</span>
-                    <span class="block mt-0.5 text-[11px] leading-snug text-mirtilo/50">Usa o processador durante a reunião. Desligue se a chamada ficar lenta.</span>
-                </span>
-            </label>
-            <label class="flex items-start gap-2.5 cursor-pointer">
-                <input id="cfg-audiosistema" type="checkbox" class="mt-0.5 w-4 h-4 shrink-0 accent-amendoa cursor-pointer disabled:cursor-not-allowed">
-                <span class="min-w-0">
-                    <span class="block text-[11px] font-semibold uppercase tracking-wider text-amendoa">Capturar o áudio do computador (reuniões online)</span>
-                    <span class="block mt-0.5 text-[11px] leading-snug text-mirtilo/50">Ao gravar, o navegador pede para compartilhar uma aba ou a tela: marque "Compartilhar áudio". Funciona só no Chrome e no Edge.</span>
-                    <span id="sistema-motivo" class="hidden mt-1 text-[11px] leading-snug text-framboesa">Este navegador não permite capturar o áudio do computador.</span>
-                </span>
-            </label>
-            <label id="iaauto-rotulo" class="flex items-start gap-2.5 cursor-pointer">
-                <input id="cfg-iaauto" type="checkbox" class="mt-0.5 w-4 h-4 shrink-0 accent-amendoa cursor-pointer disabled:cursor-not-allowed">
-                <span class="min-w-0">
-                    <span class="block text-[11px] font-semibold uppercase tracking-wider text-amendoa">IA (título, resumo, nomes e destaques)</span>
-                    <span id="iaauto-dica" class="block mt-0.5 text-[11px] leading-snug text-mirtilo/50">Envia o texto da gravação à nuvem depois de cada transcrição.</span>
-                    <span id="iaauto-aviso" class="hidden mt-1 text-[11px] leading-snug text-mirtilo/70"></span>
-                </span>
-            </label>
-            <details id="priv" class="group rounded-xl bg-aveia/50 px-3 py-2">
-                <summary class="cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-amendoa">
-                    <span class="inline-flex items-center gap-1.5"><i class="ph ph-shield-check text-sm"></i>Privacidade</span>
-                    <i class="ph ph-caret-down text-xs transition-transform group-open:rotate-180"></i>
-                </summary>
-                <div id="priv-corpo" class="mt-2 space-y-2.5 text-[11px] leading-snug text-mirtilo/70"></div>
-                <p class="mt-2 text-[11px] leading-snug text-mirtilo/50">As notas ficam só neste navegador. Use Exportar tudo para guardar.</p>
-                <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
-                    <button onclick="exportarTudo()" class="text-xs font-medium text-mirtilo/60 hover:text-mirtilo inline-flex items-center gap-1.5"><i class="ph ph-export"></i>Exportar tudo</button>
-                    <button onclick="apagarTudo()" class="text-xs font-medium text-framboesa/80 hover:text-framboesa inline-flex items-center gap-1.5"><i class="ph ph-trash"></i>Apagar tudo</button>
-                </div>
-            </details>
-            <details id="pc" class="group rounded-xl bg-aveia/50 px-3 py-2">
-                <summary class="cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-amendoa">
-                    <span class="inline-flex items-center gap-1.5"><i class="ph ph-desktop text-sm"></i>Seu computador</span>
-                    <i class="ph ph-caret-down text-xs transition-transform group-open:rotate-180"></i>
-                </summary>
-                <div id="pc-corpo" class="mt-2 space-y-1.5 text-[11px] leading-snug text-mirtilo/70"></div>
-                <div class="mt-2 flex items-center justify-between gap-2">
-                    <span id="pc-msg" class="text-[11px] leading-snug text-mirtilo/50"></span>
-                    <button id="pc-testar" onclick="testarComputador()" class="text-xs font-medium text-amendoa hover:text-mirtilo inline-flex items-center gap-1.5 disabled:opacity-50"><i class="ph ph-gauge"></i>Testar este computador</button>
-                </div>
-            </details>
-            <div class="flex items-center justify-between pt-1">
-                <div class="flex items-center gap-3">
-                    <button onclick="baixar('srt')" class="text-xs font-medium text-mirtilo/60 hover:text-mirtilo inline-flex items-center gap-1.5"><i class="ph ph-subtitles"></i>.srt</button>
-                    <button onclick="baixar('vtt')" class="text-xs font-medium text-mirtilo/60 hover:text-mirtilo inline-flex items-center gap-1.5"><i class="ph ph-subtitles"></i>.vtt</button>
-                </div>
-                <button onclick="excluirNota()" class="text-xs font-medium text-framboesa/80 hover:text-framboesa inline-flex items-center gap-1.5"><i class="ph ph-trash"></i>Excluir nota</button>
-            </div>
-        </div>
     </div>
     </header>
 
@@ -383,11 +302,89 @@
             </button>
             <input id="arquivo" type="file" accept="audio/*,video/*" class="hidden" onchange="importar(this)">
 
+            <button id="ajustes-btn" onclick="alternarAjustes(event)" class="w-9 h-9 rounded-full flex items-center justify-center text-aveia/70 hover:text-aveia hover:bg-aveia/10 transition-all" title="Ajustes" aria-label="Ajustes" aria-haspopup="dialog">
+                <svg class="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="9" cy="7" r="2.2" fill="#262F3A"/><circle cx="15" cy="17" r="2.2" fill="#262F3A"/></svg>
+            </button>
+
             <button id="magic-btn" onclick="gerarResumo()" title="Gerar resumo" class="flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-amendoa text-aveia font-medium text-xs hover:brightness-105 active:scale-95 transition-all">
                 <i class="ph-fill ph-sparkle text-sm"></i><span>Gerar</span>
             </button>
         </div>
     </footer>
+
+<!-- Ajustes: painel que sobe acima do rodapé flutuante; o ícone de ajustes fica no rodapé -->
+    <div id="ajustes" onclick="event.stopPropagation()" role="dialog" aria-label="Ajustes" class="hidden fixed inset-x-0 mx-auto bottom-[4.75rem] z-30 w-80 max-w-[calc(100vw-1.5rem)] max-h-[calc(100dvh-9rem)] overflow-y-auto p-4 rounded-2xl bg-white shadow-[0_12px_40px_rgb(38,47,58,0.12)] border border-mirtilo/5 space-y-3 rise">
+        <label class="block">
+            <span class="text-[11px] font-semibold uppercase tracking-wider text-amendoa">Microfone</span>
+            <select id="cfg-mic" class="mt-1 w-full rounded-xl bg-aveia/70 px-3 py-2 text-sm outline-none border border-transparent focus:border-amendoa/40"></select>
+        </label>
+        <label class="block">
+            <span class="text-[11px] font-semibold uppercase tracking-wider text-amendoa">Idioma</span>
+            <select id="cfg-idioma" class="mt-1 w-full rounded-xl bg-aveia/70 px-3 py-2 text-sm outline-none border border-transparent focus:border-amendoa/40">
+                <option value="pt">Português</option>
+                <option value="en">Inglês</option>
+                <option value="es">Espanhol</option>
+                <option value="auto">Automático</option>
+            </select>
+        </label>
+        <label class="block">
+            <span class="text-[11px] font-semibold uppercase tracking-wider text-amendoa">Locutores</span>
+            <input id="cfg-locutores" type="number" min="0" max="12" class="mt-1 w-full rounded-xl bg-aveia/70 px-3 py-2 text-sm outline-none border border-transparent focus:border-amendoa/40" placeholder="Auto">
+        </label>
+        <label class="block">
+            <span class="text-[11px] font-semibold uppercase tracking-wider text-amendoa">Glossário (opcional)</span>
+            <textarea id="cfg-glossario" rows="2" maxlength="600" class="mt-1 w-full rounded-xl bg-aveia/70 px-3 py-2 text-sm outline-none border border-transparent focus:border-amendoa/40 resize-y"></textarea>
+        </label>
+        <label class="flex items-start gap-2.5 cursor-pointer">
+            <input id="cfg-aovivo" type="checkbox" class="mt-0.5 w-4 h-4 shrink-0 accent-amendoa cursor-pointer">
+            <span class="min-w-0">
+                <span class="block text-[11px] font-semibold uppercase tracking-wider text-amendoa">Transcrever durante a gravação</span>
+            </span>
+        </label>
+        <label class="flex items-start gap-2.5 cursor-pointer">
+            <input id="cfg-audiosistema" type="checkbox" class="mt-0.5 w-4 h-4 shrink-0 accent-amendoa cursor-pointer disabled:cursor-not-allowed">
+            <span class="min-w-0">
+                <span class="block text-[11px] font-semibold uppercase tracking-wider text-amendoa">Capturar o áudio do computador</span>
+                <span id="sistema-motivo" class="hidden mt-1 text-[11px] leading-snug text-framboesa">Sem suporte neste navegador.</span>
+            </span>
+        </label>
+        <label id="iaauto-rotulo" class="flex items-start gap-2.5 cursor-pointer" title="O texto da gravação vai à nuvem">
+            <input id="cfg-iaauto" type="checkbox" class="mt-0.5 w-4 h-4 shrink-0 accent-amendoa cursor-pointer disabled:cursor-not-allowed">
+            <span class="min-w-0">
+                <span class="block text-[11px] font-semibold uppercase tracking-wider text-amendoa">IA</span>
+            </span>
+        </label>
+        <details id="priv" class="group rounded-xl bg-aveia/50 px-3 py-2">
+            <summary class="cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-amendoa">
+                <span class="inline-flex items-center gap-1.5"><i class="ph ph-shield-check text-sm"></i>Privacidade</span>
+                <i class="ph ph-caret-down text-xs transition-transform group-open:rotate-180"></i>
+            </summary>
+            <div id="priv-corpo" class="mt-2 space-y-2.5 text-[11px] leading-snug text-mirtilo/70"></div>
+            <p class="mt-2 text-[11px] leading-snug text-mirtilo/50">As notas ficam só neste navegador. Use Exportar tudo para guardar.</p>
+            <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
+                <button onclick="exportarTudo()" class="text-xs font-medium text-mirtilo/60 hover:text-mirtilo inline-flex items-center gap-1.5"><i class="ph ph-export"></i>Exportar tudo</button>
+                <button onclick="apagarTudo()" class="text-xs font-medium text-framboesa/80 hover:text-framboesa inline-flex items-center gap-1.5"><i class="ph ph-trash"></i>Apagar tudo</button>
+            </div>
+        </details>
+        <details id="pc" class="group rounded-xl bg-aveia/50 px-3 py-2">
+            <summary class="cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-amendoa">
+                <span class="inline-flex items-center gap-1.5"><i class="ph ph-desktop text-sm"></i>Seu computador</span>
+                <i class="ph ph-caret-down text-xs transition-transform group-open:rotate-180"></i>
+            </summary>
+            <div id="pc-corpo" class="mt-2 space-y-1.5 text-[11px] leading-snug text-mirtilo/70"></div>
+            <div class="mt-2 flex items-center justify-between gap-2">
+                <span id="pc-msg" class="text-[11px] leading-snug text-mirtilo/50"></span>
+                <button id="pc-testar" onclick="testarComputador()" class="text-xs font-medium text-amendoa hover:text-mirtilo inline-flex items-center gap-1.5 disabled:opacity-50"><i class="ph ph-gauge"></i>Testar este computador</button>
+            </div>
+        </details>
+        <div class="flex items-center justify-between pt-1">
+            <div class="flex items-center gap-3">
+                <button onclick="baixar('srt')" class="text-xs font-medium text-mirtilo/60 hover:text-mirtilo inline-flex items-center gap-1.5"><i class="ph ph-subtitles"></i>.srt</button>
+                <button onclick="baixar('vtt')" class="text-xs font-medium text-mirtilo/60 hover:text-mirtilo inline-flex items-center gap-1.5"><i class="ph ph-subtitles"></i>.vtt</button>
+            </div>
+            <button onclick="excluirNota()" class="text-xs font-medium text-framboesa/80 hover:text-framboesa inline-flex items-center gap-1.5"><i class="ph ph-trash"></i>Excluir nota</button>
+        </div>
+    </div>
 
     <!-- Toast -->
     <div id="toast" class="fixed top-5 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full bg-mirtilo text-aveia text-xs font-medium shadow-lg opacity-0 pointer-events-none transition-opacity duration-300 flex items-center gap-2">
@@ -401,7 +398,7 @@
         const $ = id => document.getElementById(id);
         const LS = 'aveia.v1';
         const CORES = ['#262F3A', '#B18A65', '#AF272F', '#5E6B7A', '#7A5A3E', '#8C3B41'];
-        const PADRAO = { idioma: 'pt', locutores: 0, aoVivo: true, audioSistema: false, glossario: '', ia: true };   // aoVivo: transcrever durante a gravação; audioSistema: gravar também o áudio do computador (canal separado); ia: interruptor único da IA (padrão ligado; desligado = nenhuma chamada de IA)
+        const PADRAO = { idioma: 'pt', locutores: 0, aoVivo: true, audioSistema: true, glossario: '', ia: true };   // aoVivo: transcrever durante a gravação; audioSistema: gravar também o áudio do computador (canal separado); ia: interruptor único da IA (padrão ligado; desligado = nenhuma chamada de IA)
 
         // ---------- Estado ----------
         let state = carregar();
@@ -410,6 +407,9 @@
                 const s = JSON.parse(localStorage.getItem(LS));
                 if (s && Array.isArray(s.notes)) {
                     s.cfg = { ...PADRAO, ...s.cfg };
+                    // Áudio do computador passou a vir marcado: quem ainda não foi migrado (o "false" antigo era só o padrão) volta a ligado;
+                    // depois da migração, desmarcar fica guardado.
+                    if (!s.cfg.sistemaPadrao2) { s.cfg.audioSistema = true; s.cfg.sistemaPadrao2 = true; }
                     // Migração: as notas antigas eram listas de tópicos; viram texto Markdown com itens de lista.
                     s.notes.forEach(n => {
                         if (typeof n.texto !== 'string') n.texto = (n.bullets || []).filter(b => b && b.trim()).map(b => '- ' + b.trim()).join('\n');
@@ -1427,7 +1427,9 @@
         // ---------- Ajustes ----------
         function alternarAjustes(e) {
             e.stopPropagation();
-            $('ajustes').classList.toggle('hidden');
+            const abrir = $('ajustes').classList.toggle('hidden') === false;
+            $('ajustes-btn').classList.toggle('bg-aveia/15', abrir);
+            if (!abrir) return;
             listarMicrofones();
             carregarIA();   // atualiza o uso mensal (interruptor da IA automática)
         }
@@ -1440,11 +1442,13 @@
             await Mic.listar($('cfg-mic'), state.cfg);
             salvar();
         }
-        $('cfg-mic').addEventListener('change', e => { state.cfg.mic = e.target.value; salvar(); });
+        $('cfg-mic').addEventListener('change', e => { if (!Mic.cockpit) { state.cfg.mic = e.target.value; salvar(); } });   // no Cockpit o valor é o nome do aparelho do Python, não um deviceId do navegador
         Mic.usarAviso(aviso);
         Mic.iniciarAjustes(state.cfg, salvar);
         navigator.mediaDevices?.addEventListener('devicechange', () => { if (!$('ajustes').classList.contains('hidden')) listarMicrofones(); });
-        document.addEventListener('click', () => $('ajustes').classList.add('hidden'));
+        const fecharAjustes = () => { $('ajustes').classList.add('hidden'); $('ajustes-btn').classList.remove('bg-aveia/15'); };
+        document.addEventListener('click', fecharAjustes);
+        document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('ajustes').classList.contains('hidden')) { fecharAjustes(); $('ajustes-btn').focus(); } });
         [['cfg-idioma', 'idioma'], ['cfg-locutores', 'locutores']].forEach(([id, k]) => {
             $(id).value = state.cfg[k] || (k === 'locutores' ? '' : PADRAO[k]);
             $(id).addEventListener('change', () => { state.cfg[k] = k === 'locutores' ? (parseInt($(id).value) || 0) : $(id).value; salvar(); });
@@ -1464,10 +1468,12 @@
             $('sistema-motivo').classList.remove('hidden');
             $('cfg-audiosistema').closest('label').classList.add('opacity-60');
         }
+        if (Mic.cockpit) {   // dentro do Cockpit a captura é a do Python (microfone escolhido e áudio do computador): sem estas opções do navegador
+            $('cfg-audiosistema').closest('label').classList.add('hidden');
+        }
         // Aviso legal ao ligar o áudio do computador: confirmação na primeira vez (guardada neste navegador). Fica aqui, e não
         // na hora de gravar, porque o seletor de tela do navegador exige a ativação do clique e um confirm a gastaria.
         const avisoSistemaVisto = () => { try { return localStorage.getItem('aveia.aviso-sistema') === '1'; } catch { return false; } };
-        if (state.cfg.audioSistema && !avisoSistemaVisto()) { state.cfg.audioSistema = false; $('cfg-audiosistema').checked = false; salvar(); }   // ligada antes do aviso existir: pede de novo
         $('cfg-audiosistema').addEventListener('change', e => {
             if (e.target.checked && !avisoSistemaVisto()) {
                 if (!confirm('Você vai gravar o áudio do computador. Avise os participantes da chamada. Em dúvida sobre a regra que vale para você, consulte um advogado.')) {
@@ -1503,13 +1509,10 @@
             $('cfg-iaauto').checked = iaLigada();
             $('cfg-iaauto').disabled = bloqueada;
             $('iaauto-rotulo').classList.toggle('opacity-60', bloqueada);
-            $('iaauto-rotulo').title = bloqueada ? 'Limite mensal da IA atingido: a IA fica indisponível até o próximo mês.' : '';
-            $('iaauto-dica').textContent = iaLigada()
-                ? `Ligada: o texto da gravação vai ${ia.destino && ia.configurada ? 'ao ' + ia.destino : 'à nuvem'} depois de cada transcrição.`
-                : 'Desligada: nenhum texto sai deste computador (resumo, título, nomes e destaques sem IA).';
-            const av = $('iaauto-aviso');
-            av.textContent = iaLigada() && ia.configurada ? ia.aviso || '' : '';   // o aviso de privacidade fica nos Ajustes (ícone de configurações), nunca solto na tela
-            av.classList.toggle('hidden', !av.textContent);
+            // Sem texto de explicação no painel: o aviso de privacidade vira só dica (title) no rótulo da IA.
+            const dica = iaLigada() ? `O texto da gravação vai ${ia.destino && ia.configurada ? 'ao ' + ia.destino : 'à nuvem'}.` + (ia.configurada && ia.aviso ? ' ' + ia.aviso : '')
+                                    : 'Desligada: nenhum texto sai deste computador.';
+            $('iaauto-rotulo').title = bloqueada ? 'Limite mensal da IA atingido: indisponível até o próximo mês.' : dica;
         }
 
         // ---------- Privacidade ----------
@@ -1770,10 +1773,28 @@
             barras.forEach(b => b.style.height = '');
         }
 
+        // Dentro do Cockpit (?cockpit=1) gravar usa a captura do Python (microfone escolhido e áudio do computador), sem getUserMedia
+        // nem getDisplayMedia. O servidor inicia; esta página assume a gravação pelo mesmo fluxo da gravação automática.
+        async function iniciarPeloPython() {
+            estado = 'iniciando';
+            try {
+                const d = new Date(), hh = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+                const r = await fetch('/api/controle/iniciar-tela', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ titulo: 'Gravação ' + hh }) });
+                if (!r.ok) {
+                    const j = await r.json().catch(() => ({}));
+                    aviso({ 'ja-gravando': 'Já há uma gravação em andamento', 'tela-gravando': 'Há uma gravação em andamento', microfone: 'Microfone indisponível', 'captura-indisponivel': 'Captura indisponível neste computador' }[j.motivo] || 'Não consegui iniciar a gravação', true);
+                    return;
+                }
+            } catch (e) { console.warn(e); aviso('Aveia fora do ar', true); return; }
+            finally { estado = 'ocioso'; }
+            consultarAuto();   // assume já, sem esperar o próximo ciclo de 3 s
+        }
+
         async function alternarGravacao() {
             $('rec-btn').blur();               // evita Espaço/Enter reativarem o botão
             if (emGravacao()) return pararGravacao();
             if (estado !== 'ocioso') return;   // cliques repetidos durante permissão ou processamento
+            if (Mic.cockpit) return iniciarPeloPython();
             estado = 'iniciando';
             // O AudioContext nasce dentro do gesto do clique (Safari/iOS só o deixam rodar assim).
             audioCtx = new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume().catch(() => {});
@@ -1783,6 +1804,7 @@
             canaisGravacao = null;
             let lembreteSistema = false;
             let usarSistema = !!state.cfg.audioSistema;
+            if (usarSistema && !avisoSistemaVisto()) { aviso('Gravando o áudio do computador: avise os participantes.'); try { localStorage.setItem('aveia.aviso-sistema', '1'); } catch {} }
             if (usarSistema) lembreteSistema = true;   // o aviso legal (confirmação) é feito ao LIGAR a opção em Ajustes: aqui um confirm gastaria a ativação do clique que o seletor de tela exige
             if (usarSistema) {
                 let s; try { s = await Mic.abrirSistema(); } catch (e) { console.warn(e); s = { motivo: 'erro' }; }   // nunca impede a gravação
