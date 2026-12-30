@@ -5,9 +5,11 @@ mexe nos fluxos (o `app.principal` o chama; importar o módulo nos testes não m
 """
 from __future__ import annotations
 
+import os
 import sys
 import threading
 from datetime import datetime
+from pathlib import Path
 
 
 class SaidaComHora:
@@ -40,6 +42,60 @@ class SaidaComHora:
 
     def __getattr__(self, nome):
         return getattr(self._d, nome)
+
+
+class Copia:
+    """Fluxo que escreve também no arquivo de log (com hora): dentro de outro programa, o `print` do Aveia iria para onde
+    ninguém lê. Falha no fluxo original ou no arquivo não derruba quem escreveu."""
+
+    def __init__(self, original, arquivo) -> None:
+        self._o = original
+        self._arq = arquivo
+
+    def write(self, s):
+        for d in (self._o, self._arq):
+            if d is None:
+                continue
+            try:
+                d.write(s)
+                if d is self._arq:
+                    d.flush()
+            except Exception:  # noqa: BLE001
+                pass
+        return len(s)
+
+    def flush(self) -> None:
+        for d in (self._o, self._arq):
+            try:
+                d.flush()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def __getattr__(self, nome):
+        if self._o is None:
+            raise AttributeError(nome)
+        return getattr(self._o, nome)
+
+
+def registrar_em_arquivo(caminho: Path) -> None:
+    """Copia stdout e stderr para `caminho` (o aveia.log). Fluxo que já é esse arquivo fica como está. Uma vez só."""
+    alvo = os.path.normcase(os.path.abspath(caminho))
+    arquivo = None
+    for nome in ("stdout", "stderr"):
+        f = getattr(sys, nome, None)
+        if isinstance(f, Copia):
+            continue
+        base = f._d if isinstance(f, SaidaComHora) else f
+        escreve_em = getattr(base, "name", None)
+        if isinstance(escreve_em, str) and os.path.normcase(os.path.abspath(escreve_em)) == alvo:
+            continue
+        if arquivo is None:
+            try:
+                Path(caminho).parent.mkdir(parents=True, exist_ok=True)
+                arquivo = SaidaComHora(open(caminho, "a", encoding="utf-8", errors="replace"))
+            except OSError:
+                return
+        setattr(sys, nome, Copia(f, arquivo))
 
 
 def instalar() -> None:

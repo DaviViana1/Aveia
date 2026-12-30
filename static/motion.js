@@ -303,18 +303,6 @@
     function observadores() {
         // (O título automático já tem a própria transição, `.titulo-novo`, definida no index.html.)
 
-        // Editor: edição ↔ renderizado sem salto de altura
-        const body = $('note-body'), vista = $('note-view'), ed = $('note-edit');
-        if (body && vista && ed) {
-            let h = body.offsetHeight, quando = 0;
-            new ResizeObserver(() => { if (!body.getAnimations().length) h = body.offsetHeight; }).observe(body);
-            new MutationObserver(() => {
-                if (quando === performance.now() || performance.now() - lastSwitch < 150) return;
-                quando = performance.now();
-                const novo = body.offsetHeight; smoothHeight(body, h, novo);
-            }).observe(vista, { attributes: true, attributeFilter: ['class'] });
-        }
-
         // Gravação: estado visual, ícones que giram, anel reagindo ao nível, dígitos que rolam
         const btn = $('rec-btn'), ri = $('rec-icon'), pi = $('pause-icon'), label = $('rec-label');
         if (btn && ri && pi && label) {

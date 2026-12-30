@@ -549,6 +549,7 @@ def transcrever(
     avisar(0.02, "Lendo áudio...")
     separacao: canais_mod.Canais | None = None
     sistema: np.ndarray | None = None
+    so_voz: np.ndarray | None = None   # dois canais sem separação, com um canal sem fala abafando o outro
     if normalizar_canais(canais):
         try:
             esq, dir = decode_audio(caminho_audio, sampling_rate=SAMPLE_RATE, split_stereo=True)
@@ -561,11 +562,14 @@ def transcrever(
             else:
                 print(f"Dois canais ignorados ({separacao.motivo}): tratando como mono.")
                 separacao = None
+                so_voz = canais_mod.voz_sem_abafo(esq, dir)
         except Exception as e:  # noqa: BLE001
             print(f"Separação por canais falhou ({e}): tratando como mono.")
             separacao = None
     if separacao is not None:
         audio = separacao.mix
+    elif so_voz is not None:
+        audio = so_voz
     else:
         audio: np.ndarray = decode_audio(caminho_audio, sampling_rate=SAMPLE_RATE)
     duracao = len(audio) / SAMPLE_RATE

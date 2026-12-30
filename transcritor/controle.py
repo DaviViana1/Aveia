@@ -39,7 +39,7 @@ from typing import Callable
 
 import numpy as np
 
-from . import aovivo, captura, ia, saida
+from . import aovivo, canais, captura, ia, saida
 from . import pipeline
 
 SILENCIO_PARADA_S = 600.0            # 10 min seguidos sem som no computador, depois do fim previsto
@@ -50,6 +50,8 @@ DONO_SUMIDO_S = 90.0                # a página dona não consulta há isto: out
 PAGINA_SUMIU_S = 240.0              # depois da parada, sem consulta há isto: o servidor processa sozinho
 RECUPERAR_MIN_S = 30.0              # gravação interrompida mais curta que isto é descartada em vez de recuperada
 MOTIVOS_PAUSA = ("tela", "manual", "espera")
+DIAG_MAX_S = 600                     # o diagnóstico de fala olha no máximo os primeiros 10 min (o VAD custa CPU)
+SEM_FALA_GUARDADOS = 5               # quantos áudios sem fala reconhecida ficam em gravacoes/
 
 
 def pasta_controle() -> Path:
@@ -76,6 +78,29 @@ def apagar_arquivo_controle() -> None:
             destino.unlink()
     except Exception:  # noqa: BLE001
         pass
+
+
+def diagnostico(sessao) -> dict | None:
+    """Números do áudio da sessão, sem áudio nem texto: nível e segundos de fala por canal e na mistura que foi transcrita.
+    None quando não há dois canais na memória (recuperação, dublê de teste)."""
+    par = getattr(getattr(sessao, "pcm", None), "canais", None)
+    if par is None:
+        return None
+    esq, dir = par()
+    n = min(len(esq), len(dir), DIAG_MAX_S * captura.TAXA)
+    esq, dir = esq[:n], dir[:n]
+    d = {"analisado_s": round(n / captura.TAXA, 1), "mic_pico_db": captura.pico_db(captura.pico(esq)),
+         "mic_rms_db": captura.pico_db(captura.rms(esq)), "sistema_rms_db": captura.pico_db(captura.rms(dir)),
+         "com_som": captura.tem_sinal(esq) or captura.tem_sinal(dir)}
+    try:
+        janelas = [(i, i + 30 * captura.TAXA) for i in range(0, n, 30 * captura.TAXA)]
+        d["vad_mic_s"] = round(sum(canais.segundos_de_fala(esq[a:b]) for a, b in janelas), 1)
+        d["vad_sistema_s"] = round(sum(canais.segundos_de_fala(dir[a:b]) for a, b in janelas), 1)
+        d["vad_transcrito_s"] = round(sum(canais.segundos_de_fala(canais.misturar_para_voz(esq[a:b], dir[a:b]))
+                                          for a, b in janelas), 1)
+    except Exception as e:  # noqa: BLE001
+        d["vad_erro"] = type(e).__name__
+    return d
 
 
 def novo_token() -> str:
@@ -330,7 +355,7 @@ class Controle:
             return 200, {"ok": True, "sessao": sessao.id, "pasta_saida": str(pasta)}
 
     def _ao_bloco(self, g: dict, pcm: np.ndarray, rms_d: float) -> None:
-        if g["parando"] or g["pausado"]:   # em pausa nada entra no WAV nem conta como silêncio
+        if g.get("fechada") or g["pausado"]:   # em pausa nada entra no WAV nem conta como silêncio
             return
         g["sessao"].anexar_pcm(pcm)
         g["ultimo_bloco"] = self._agora()
@@ -464,6 +489,11 @@ class Controle:
             g["captura"].parar()
         except Exception as e:  # noqa: BLE001
             print(f"[controle] erro ao parar a captura: {e}", flush=True)
+        g["fechada"] = True   # só agora: o `parar` da captura ainda entrega o último trecho (até ~1,5 s de fala)
+        usado = getattr(g["captura"], "microfone_usado", None)
+        g["microfone"] = usado() if usado else None
+        perdas = getattr(g["captura"], "perdas", None)
+        g["perdas"] = perdas() if perdas else None
         try:   # o que a captura registrou (reaberturas, canal que caiu): fica no meta da saída para o `verificar`
             g["avisos_audio"] = list(getattr(g["captura"], "eventos", None) or [])
         except Exception:  # noqa: BLE001
@@ -483,7 +513,17 @@ class Controle:
                               "parciais": [], "duracao_s": round(duracao, 2)}
         g["job"] = job_id
         g["duracao_s"] = duracao
-        self._submeter(self._executar, job_id, sessao)
+
+        def tarefa(job_id: str, sessao, _g=g) -> None:   # na fila do Whisper, com o áudio ainda na memória
+            try:
+                _g["diag"] = diagnostico(sessao)
+            except Exception as e:  # noqa: BLE001
+                print(f"[controle] diagnóstico do áudio falhou: {type(e).__name__}: {e}", flush=True)
+            if (_g.get("diag") or {}).get("com_som"):
+                self._jobs[job_id]["com_som"] = True
+            self._executar(job_id, sessao)
+
+        self._submeter(tarefa, job_id, sessao)
         threading.Thread(target=self._pos_processar, args=(g,), name="aveia-controle-pos", daemon=True).start()
 
     def _iniciar_vigia(self) -> None:
@@ -532,6 +572,10 @@ class Controle:
             if job.get("status") != "pronto":
                 raise RuntimeError(job.get("erro") or "a transcrição falhou")
             g["falas"] = [dict(f) for f in job.get("falas") or []]   # a tela apaga as falas do job ao confirmar: guarda a cópia
+            g["sem_fala"] = bool(job.get("sem_fala"))
+            print(f"[controle] gravação encerrada: {len(g['falas'])} falas, microfone {g.get('microfone')}, "
+                  f"perdas {g.get('perdas')}, áudio {g.get('diag')}" + (" (SEM FALA: áudio guardado)" if g["sem_fala"] else ""),
+                  flush=True)
             while g.get("assumida_por") and not g["saida_feita"]:
                 if self._relogio() - max(g["pagina_vista"], g["t_parada"]) > PAGINA_SUMIU_S:
                     g["assumida_por"] = None
@@ -556,7 +600,11 @@ class Controle:
         return {"evento_id": g["evento_id"], "titulo": g["titulo"], "participantes": g["participantes"],
                 "inicio": g["inicio"].isoformat(timespec="seconds"), "fim": g["fim"].isoformat(timespec="seconds"),
                 "duracao_s": round(g["duracao_s"], 1), "motivo_parada": g.get("motivo_parada", "manual"),
-                "avisos_audio": list(g.get("avisos_audio") or [])}
+                "avisos_audio": list(g.get("avisos_audio") or []),
+                **({"microfone": g["microfone"]} if g.get("microfone") else {}),
+                **({"perdas": g["perdas"]} if g.get("perdas") else {}),
+                **({"diagnostico": g["diag"]} if g.get("diag") else {}),
+                **({"sem_fala": True} if g.get("sem_fala") else {})}
 
     def _gravar_uma_vez(self, g: dict, escrever: Callable[[], None]) -> bool:
         """Grava a saída no máximo uma vez por gravação (e uma por evento). False se alguém já gravou."""
@@ -578,6 +626,8 @@ class Controle:
                 meta = _ler_meta(p)
                 if meta is not None:
                     meta["concluido"] = datetime.now().isoformat(timespec="seconds")
+                    if g.get("sem_fala"):
+                        meta["sem_fala"] = True
                     _gravar_meta(p, meta)
         except Exception as e:  # noqa: BLE001
             print(f"[controle] não marcou o meta como concluído: {type(e).__name__}: {e}", flush=True)
@@ -650,6 +700,16 @@ class Controle:
             meta["aviso"] = aviso
         if self._gravar_uma_vez(g, lambda: saida.gravar(g["pasta"], meta, falas, nomes, saida.montar_resumo(resumo_res))):
             self._limpar_audio(g)
+
+    def _podar_sem_fala(self) -> None:
+        """Só os `SEM_FALA_GUARDADOS` áudios sem fala mais recentes ficam (o nome começa pela data)."""
+        try:
+            wavs = [w for w in sorted(self._gravacoes.glob("*-controle.wav"))
+                    if (_ler_meta(caminho_meta(w)) or {}).get("sem_fala")]
+            for w in wavs[:-SEM_FALA_GUARDADOS]:
+                w.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     # ---- saída enviada pela página ---------------------------------------------------------------------
     def saida(self, dados: dict) -> tuple[int, dict]:
@@ -738,7 +798,10 @@ class Controle:
         """Sucesso: apaga o WAV e o .json parcial (o áudio de reunião não fica no disco), salvo AVEIA_CONTROLE_GUARDAR_AUDIO=1.
         O `.meta.json` fica e é marcado `concluido` (a recuperação não toca mais nesta gravação)."""
         try:
-            if os.environ.get("AVEIA_CONTROLE_GUARDAR_AUDIO") != "1":
+            guardar = os.environ.get("AVEIA_CONTROLE_GUARDAR_AUDIO")   # "1" guarda sempre; "0" nunca; sem definir, só sem fala
+            if g.get("sem_fala") and guardar != "0":
+                self._podar_sem_fala()
+            elif guardar != "1":
                 arq = Path(g["sessao"].arquivo)
                 for p in (arq, arq.with_suffix(".json")):
                     try:

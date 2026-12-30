@@ -230,6 +230,9 @@ def _executar_aovivo(job_id: str, sessao: "aovivo.Sessao"):
                 progresso=progresso, motor="local", meta=meta, parcial=parcial, canais=sessao.canais,
                 glossario=sessao.glossario,
             )]
+        if not falas and job.get("com_som"):   # havia som e nada foi reconhecido: nunca em silêncio, e o áudio fica
+            job["sem_fala"] = True
+            meta.setdefault("avisos", []).append("Há som, mas nenhuma fala reconhecida. Áudio guardado.")
         job.update(motor=meta.get("motor"), avisos=meta.get("avisos", []), lacunas=meta.get("lacunas", []),
                    canais=meta.get("canais"), locutor_local=meta.get("locutor_local"))
         Path(caminho).with_suffix(".json").write_text(json.dumps(falas, ensure_ascii=False), encoding="utf-8")
@@ -593,7 +596,9 @@ def api_confirmar(job_id: str, corpo: ConfirmarIn | None = None):
     enquanto houver vaga (até 5 arquivos por pasta); o que não couber é apagado, como sempre foi."""
     job = jobs.get(job_id)
     salvos: dict[str, bool] = {}
-    if job and job.get("arquivo"):
+    if job and job.get("sem_fala") and os.environ.get("AVEIA_CONTROLE_GUARDAR_AUDIO") != "0":
+        job.pop("falas", None)   # o WAV fica em gravacoes/ para diagnóstico (apagar a nota não o leva junto)
+    elif job and job.get("arquivo"):
         arquivo = Path(job["arquivo"])
         arquivo.with_suffix(".json").unlink(missing_ok=True)
         if corpo and arquivos.base_valida(corpo.base):
@@ -871,12 +876,14 @@ def _sair_ja(codigo: int = 0) -> None:
     os._exit(codigo)
 
 
-def ao_subir(porta: int, recuperar: bool = True) -> None:
+def ao_subir(porta: int, recuperar: bool = True, registrar_log: bool = True) -> None:
     """Passos de subida que valem para qualquer programa que sirva este `app` (o `principal()` abaixo e o Cockpit): grava o
     controle.json (porta, token e pid), recupera gravação automática interrompida e aquece o modelo Whisper. Não abre navegador
     nem sobe o servidor."""
     global PORTA
     PORTA = porta
+    if registrar_log:   # dentro de outro programa (Cockpit) as linhas vão também para o aveia.log
+        horalog.registrar_em_arquivo(controle_mod.pasta_controle() / "aveia.log")
     try:
         controle_mod.gravar_arquivo_controle(porta, TOKEN_CONTROLE)
     except OSError as e:
@@ -904,7 +911,7 @@ def principal() -> None:
         _sair_ja(0)
     if porta != PORTA:
         print(f"A porta {PORTA} está em uso por outro programa: o Aveia abriu em http://127.0.0.1:{porta}", flush=True)
-    ao_subir(porta)
+    ao_subir(porta, registrar_log=False)   # sozinho, a saída já é a do terminal (ou o aveia.log do disparo)
     if not os.environ.get("AVEIA_SEM_NAVEGADOR"):
         threading.Timer(1.2, lambda: webbrowser.open(f"http://127.0.0.1:{PORTA}")).start()
     # timeout_graceful_shutdown: o navegador pode manter conexões abertas; não espera por elas mais que alguns segundos.

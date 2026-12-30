@@ -206,27 +206,27 @@ button:has(> i:only-child):not(:disabled):not(.mo-x):active { scale: .88; }
 #pendentes > div { animation: mo-rise-sm var(--mo-slow) var(--mo-ease-out) backwards; }
 
 /* ---------- Editor Markdown ---------- */
-#note-view:not(.hidden), #note-edit:not(.hidden) { animation: mo-fade-in var(--mo-base) ease-out; }
+#note-view:not(.hidden) { animation: mo-fade-in var(--mo-base) ease-out; }
 #md-dica:not(.hidden) { animation: mo-rise-sm var(--mo-base) var(--mo-ease-out); }
 #note-title { transition: opacity var(--mo-base) ease; }
 
 /* Caixas de tarefa: o "feito" desenha o traço */
-.md li.md-tarefa input {
+.md .md-tarefa input {
     appearance: none; -webkit-appearance: none; width: 1.1rem; height: 1.1rem; margin-top: .45rem; flex-shrink: 0; cursor: pointer;
     border: 1.5px solid rgb(var(--mo-amendoa) / .75); border-radius: .35rem; background: transparent;
     display: grid; place-content: center;
     transition: background-color var(--mo-fast) var(--mo-ease-out), border-color var(--mo-fast) var(--mo-ease-out), scale var(--mo-base) var(--mo-ease-pop);
 }
-.md li.md-tarefa input::after {
+.md .md-tarefa input::after {
     content: ""; width: .32rem; height: .6rem; border: solid #EEECEB; border-width: 0 2px 2px 0;
     rotate: 45deg; translate: 0 -1px; scale: 0; transition: scale var(--mo-fast) var(--mo-ease-pop);
 }
-.md li.md-tarefa input:checked { background: rgb(var(--mo-amendoa)); border-color: rgb(var(--mo-amendoa)); }
-.md li.md-tarefa input:checked::after { scale: 1; }
-@media (hover: hover) { .md li.md-tarefa input:hover { scale: 1.12; } }
-.md li.md-tarefa input:active { scale: .88; }
-.md li.md-tarefa input.mo-just { animation: mo-boxpop var(--mo-slow) var(--mo-ease-pop); }
-.md li.md-tarefa input.mo-just:checked::after { animation: mo-tick var(--mo-base) var(--mo-ease-out) backwards; }
+.md .md-tarefa input:checked { background: rgb(var(--mo-amendoa)); border-color: rgb(var(--mo-amendoa)); }
+.md .md-tarefa input:checked::after { scale: 1; }
+@media (hover: hover) { .md .md-tarefa input:hover { scale: 1.12; } }
+.md .md-tarefa input:active { scale: .88; }
+.md .md-tarefa input.mo-just { animation: mo-boxpop var(--mo-slow) var(--mo-ease-pop); }
+.md .md-tarefa input.mo-just:checked::after { animation: mo-tick var(--mo-base) var(--mo-ease-out) backwards; }
 .md-feito { transition: opacity var(--mo-base) ease; }
 .md a { transition: color var(--mo-fast) ease, text-underline-offset var(--mo-fast) var(--mo-ease-out); }
 .md a:hover { text-underline-offset: 4px; }

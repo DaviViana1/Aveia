@@ -185,7 +185,8 @@ class _PcmDuplo:
         # em vez de cortar a onda (clipping distorce). Limite conhecido: o clássico calcula o ganho sobre o arquivo inteiro e
         # o ao vivo só conhece o bloco; com áudio alto o ganho pode diferir entre blocos e do clássico (a forma de onda
         # não é recortada). Com pico até PICO_MIX a saída é idêntica à soma simples.
-        return canais_mod.misturar(self.esq.fatia(ini, fim), self.dir.fatia(ini, fim))
+        # Exceção: canal sem fala e alto (ruído no áudio do computador) não entra, senão abafa a voz do outro.
+        return canais_mod.misturar_para_voz(self.esq.fatia(ini, fim), self.dir.fatia(ini, fim))
 
     def canais(self) -> tuple[np.ndarray, np.ndarray]:
         n = self.n

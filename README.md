@@ -40,7 +40,7 @@ Gravar: botão vermelho. Importar: ícone de upload. Renomear locutor: clique no
 
 ## Gravação automática por controle
 
-Outro programa local pode mandar o Aveia gravar sem nenhum clique: o servidor captura o microfone padrão (canal E) e o áudio que sai do computador (canal D, loopback WASAPI) com o PyAudioWPatch, transcreve ao vivo e, ao parar, grava a pasta `saida/<AAAA-MM-DD>_<HHMM>_<titulo>/` (fora do Git) com `meta.json`, `transcricao.md`, `resumo.md`, `locutores.json`, `falas.json` e, por último, `concluido.flag`.
+Outro programa local pode mandar o Aveia gravar sem nenhum clique: o servidor captura o microfone escolhido na tela ou o padrão do Windows (canal E; sem som nele, isto é, pico abaixo de -80 dBFS, usa outra entrada com som e avisa) e o áudio que sai do computador (canal D, loopback WASAPI) com o PyAudioWPatch, transcreve ao vivo e, ao parar, grava a pasta `saida/<AAAA-MM-DD>_<HHMM>_<titulo>/` (fora do Git) com `meta.json`, `transcricao.md`, `resumo.md`, `locutores.json`, `falas.json` e, por último, `concluido.flag`.
 
 - Subir sem tela: `AVEIA_SEM_NAVEGADOR=1 .venv\Scripts\python app.py`. Na subida o app grava `%LOCALAPPDATA%\Aveia\controle.json` com `porta`, `token` e `pid`.
 - Rotas (cabeçalho `X-Aveia-Token` obrigatório): `GET /api/controle/estado`, `POST /api/controle/iniciar` (`evento_id`, `titulo`, `participantes`, `fim_previsto`), `POST /api/controle/parar`. Gravando de novo, `iniciar` responde 409; com gravação manual da tela em andamento, 409 `tela-gravando`.
@@ -51,7 +51,7 @@ Outro programa local pode mandar o Aveia gravar sem nenhum clique: o servidor ca
 - `GET /api/controle/estado` devolve também `pagina_aberta` (alguma página consultou o painel nos últimos 10 s), `sessao`, `job` e `assumida`.
 - Parada automática: depois de `fim_previsto`, com 10 min seguidos de silêncio no canal do computador, ou no máximo em `fim_previsto` + 30 min.
 - IA desligada (`AVEIA_IA=0` ou sem chave): nenhuma chamada, `resumo.md` com as seções vazias e `meta.ia = false`. Ligada: nomes pelos participantes e resumo executivo.
-- Sucesso apaga o WAV temporário de `gravacoes/` (`AVEIA_CONTROLE_GUARDAR_AUDIO=1` mantém). `AVEIA_NOME_USUARIO` dá nome ao canal do microfone.
+- Sucesso apaga o WAV temporário de `gravacoes/` (`AVEIA_CONTROLE_GUARDAR_AUDIO=1` mantém). Se há som e nenhuma fala é reconhecida, o WAV fica (os 5 últimos; `AVEIA_CONTROLE_GUARDAR_AUDIO=0` apaga mesmo assim), a tela avisa e o `meta.json` traz `diagnostico`, `perdas` e `sem_fala`. Canal sem fala e alto (ruído no áudio do computador) não entra na mistura transcrita. `AVEIA_NOME_USUARIO` dá nome ao canal do microfone.
 - Nomes pelo Teams: `.venv\Scripts\python -m transcritor.alinhar_teams <pasta_saida> <arquivo.vtt>`.
 - Diagnóstico dos dispositivos: `.venv\Scripts\python -m transcritor.captura --testar`.
 
@@ -59,7 +59,7 @@ Outro programa local pode mandar o Aveia gravar sem nenhum clique: o servidor ca
 
 O Aveia também pode rodar dentro do Cockpit (mesmo processo e mesmo servidor, sem porta à parte): o Cockpit importa este `app.py` e chama `ao_subir(porta)` e `encerrar_motor()`. Sozinho (`iniciar.bat`) nada muda.
 
-A aba Aveia do Cockpit emoldura a tela em `http://127.0.0.1:<porta>/?cockpit=1`. Só a página `/` aceita moldura, e só de origem local (`frame-ancestors 'self'` mais `http://127.0.0.1:*`, `http://localhost:*` e `http://[::1]:*`; o resto segue com `X-Frame-Options: DENY`). Com `?cockpit=1`: gravar chama `POST /api/controle/iniciar-tela` (sem token, Origin local; corpo opcional `{titulo}`) e a captura é a do Python (microfone escolhido e áudio do computador), assumida pela página como na gravação automática; a lista de microfones vem de `GET /api/microfones`, o teste de `POST /api/microfones/testar` (mede o pico por cerca de 2 s, sem som); "Processamento" e "Capturar o áudio do computador" ficam escondidos. No navegador comum nada disso muda.
+A aba Aveia do Cockpit emoldura a tela em `http://127.0.0.1:<porta>/?cockpit=1`. Só a página `/` aceita moldura, e só de origem local (`frame-ancestors 'self'` mais `http://127.0.0.1:*`, `http://localhost:*` e `http://[::1]:*`; o resto segue com `X-Frame-Options: DENY`). Com `?cockpit=1`: gravar chama `POST /api/controle/iniciar-tela` (sem token, Origin local; corpo opcional `{titulo}`) e a captura é a do Python (microfone escolhido e áudio do computador), assumida pela página como na gravação automática; a lista de microfones vem de `GET /api/microfones`, o teste de `POST /api/microfones/testar` (mede o pico por cerca de 2 s por modo de acesso, sem reproduzir nada; `sinal: false` = aparelho sem som); "Processamento" e "Capturar o áudio do computador" ficam escondidos. No navegador comum nada disso muda.
 
 ## Privacidade
 

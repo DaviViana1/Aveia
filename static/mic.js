@@ -424,7 +424,8 @@
             if (!r.ok || !j.ok) { txt.textContent = 'Microfone indisponível'; return; }
             med.style.width = Math.max(0, Math.min(100, (j.pico_db + 60) / 60 * 100)) + '%';
             med.className = 'h-full rounded-full transition-[width] duration-100 ' + (j.pico_db > -3 ? 'bg-framboesa' : j.pico_db < -45 ? 'bg-mirtilo/30' : 'bg-amendoa');
-            txt.textContent = veredito(j.pico_db, j.pico_db > -1 ? 1 : 0);
+            // o servidor decide se há som (`sinal`); um microfone real em sala quieta fica abaixo do corte do navegador
+            txt.textContent = j.sinal === false ? 'Sem som' : j.sinal && j.pico_db < -65 ? `${j.pico_db.toFixed(0)} dBFS: baixo` : veredito(j.pico_db, j.pico_db > -1 ? 1 : 0);
         } catch { txt.textContent = 'Aveia fora do ar'; }
         finally { testandoServidor = false; }
     }

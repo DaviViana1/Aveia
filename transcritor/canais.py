@@ -4,7 +4,8 @@ Em reunião online, quem fala pelo microfone é "eu" e quem sai pelo computador 
 separados dá para saber quem é quem pelo CANAL, sem depender do timbre. Este módulo é puro (numpy + Silero VAD do
 faster-whisper, sem I/O): recebe as duas ondas mono (float32, 16 kHz) e devolve
 
-* `mix`: a soma dos canais, protegida contra estouro, que é o que o Whisper transcreve;
+* `mix`: a soma dos canais, protegida contra estouro, que é o que o Whisper transcreve (salvo quando um canal sem fala é
+  alto o bastante para abafar a fala do outro: ver `voz_sem_abafo`);
 * `trechos_locais`: quando o USUÁRIO (microfone) está falando, em segundos;
 * `valido`: False quando os canais não servem (cópias um do outro, ou um deles sem fala): quem chamou trata o arquivo
   como mono.
@@ -40,6 +41,8 @@ RMS_SILENCIO = 1e-4        # (-80 dBFS) canal com RMS abaixo disto é silêncio
 FALA_MIN_S = 0.5           # canal com menos fala que isto (VAD) não serve para separar
 _ENERGIA_MIN = 1e-10       # piso de energia por quadro (evita divisão por zero)
 PICO_MIX = 0.99
+FALA_CANAL_S = 0.4         # s de fala (VAD) para um canal contar como "tem voz" (o mesmo mínimo de um bloco ao vivo)
+ABAFA_RAZAO = 0.25         # canal sem fala com RMS acima desta fração (-12 dB) do RMS da fala do outro abafa essa fala
 
 
 @dataclass
@@ -61,6 +64,48 @@ def misturar(esq: np.ndarray, dir: np.ndarray) -> np.ndarray:
     if pico > PICO_MIX:
         mix *= PICO_MIX / pico
     return mix
+
+
+def _trechos_fala(audio: np.ndarray) -> list[tuple[int, int]]:
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+    opc = VadOptions(min_silence_duration_ms=500, speech_pad_ms=0, min_speech_duration_ms=250)
+    return [(int(t["start"]), int(t["end"])) for t in get_speech_timestamps(audio, opc, sampling_rate=TAXA)]
+
+
+def segundos_de_fala(audio: np.ndarray) -> float:
+    return sum(b - a for a, b in _trechos_fala(audio)) / TAXA if len(audio) >= TAXA // 4 else 0.0
+
+
+def _rms(x: np.ndarray) -> float:
+    return float(np.sqrt(np.mean(np.square(x, dtype=np.float64)))) if len(x) else 0.0
+
+
+def voz_sem_abafo(esq: np.ndarray, dir: np.ndarray) -> np.ndarray | None:
+    """Quando um canal não tem fala e é alto o bastante para abafar a fala do outro (ruído, chiado, ronco ou música no áudio
+    do computador, por exemplo), a soma deixa o VAD e o Whisper surdos para a voz: devolve só o canal com voz. None = a soma
+    de sempre serve (um canal em silêncio, os dois com fala, nenhum com fala, canal sem fala baixo, ou VAD indisponível)."""
+    n = min(len(esq), len(dir))
+    esq, dir = esq[:n], dir[:n]
+    if n < TAXA // 4 or _rms(esq) < RMS_SILENCIO or _rms(dir) < RMS_SILENCIO:
+        return None
+    try:
+        fe, fd = _trechos_fala(esq), _trechos_fala(dir)
+    except Exception as e:  # noqa: BLE001
+        print(f"VAD por canal indisponível ({type(e).__name__}): usando a soma dos canais.")
+        return None
+    te, td = sum(b - a for a, b in fe) >= FALA_CANAL_S * TAXA, sum(b - a for a, b in fd) >= FALA_CANAL_S * TAXA
+    if te == td:
+        return None
+    voz, trechos, outro = (esq, fe, dir) if te else (dir, fd, esq)
+    if _rms(outro) <= ABAFA_RAZAO * _rms(np.concatenate([voz[a:b] for a, b in trechos])):
+        return None
+    return misturar(voz, np.zeros(n, dtype=np.float32))
+
+
+def misturar_para_voz(esq: np.ndarray, dir: np.ndarray) -> np.ndarray:
+    """O que vai para o VAD e o Whisper: a soma dos canais, ou só o canal com voz (`voz_sem_abafo`)."""
+    voz = voz_sem_abafo(esq, dir)
+    return misturar(esq, dir) if voz is None else voz
 
 
 def _fala_quadros(audio: np.ndarray, n_quadros: int) -> np.ndarray:

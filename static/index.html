@@ -209,9 +209,7 @@
 
             <!-- Tópicos -->
             <div id="note-body" class="text-mirtilo/80 text-base sm:text-lg leading-relaxed">
-                <div id="note-view" class="md hidden cursor-text min-h-[3rem]" title="Clique para editar"></div>
-                <textarea id="note-edit" rows="1" spellcheck="true" placeholder="Escreva livremente. Markdown funciona: # título, **negrito**, - lista, [ ] tarefa"
-                          class="w-full resize-none overflow-hidden bg-transparent outline-none leading-relaxed placeholder:text-amendoa/50"></textarea>
+                <div id="note-view" class="md min-h-[3rem]"></div>
                 <p id="md-dica" class="hidden mt-3 text-[11px] text-mirtilo/35">Markdown: # título · **negrito** · *itálico* · ~~riscado~~ · - lista · 1. numerada · [ ] tarefa · &gt; citação · `código` · [texto](link) · Tab recua a lista · Esc sai da edição</p>
             </div>
         </article>
@@ -394,6 +392,7 @@
 
     <script src="/static/mic.js"></script>
     <script src="/static/nomes.js"></script>
+    <script src="/static/editor-nota.js"></script>
     <script>
         const $ = id => document.getElementById(id);
         const LS = 'aveia.v1';
@@ -604,212 +603,16 @@
             renderSintese();
         }
 
-        // ---------- Markdown: renderizador próprio (monta o DOM com textContent; nada de innerHTML) ----------
-        const MD_LISTA = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
-        const MD_TABELA_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
-        const MD_INLINE = [
-            { re: /`([^`\n]+)`/, tag: 'code', cru: true },
-            { re: /\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/, tag: 'a' },
-            { re: /\*\*(?=\S)(.+?)(?<=\S)\*\*|__(?=\S)(.+?)(?<=\S)__/, tag: 'strong' },
-            { re: /~~(?=\S)(.+?)(?<=\S)~~/, tag: 'del' },
-            { re: /\*(?=[^\s*])(.+?)(?<=[^\s*])\*|(?<!\w)_(?=[^\s_])(.+?)(?<=[^\s_])_(?!\w)/, tag: 'em' },
-            { re: /https?:\/\/[^\s<]*[^\s<.,;:!?)\]]/, tag: 'a', auto: true },
-        ];
-        function mdInline(texto, pai) {
-            while (texto) {
-                let melhor = null;
-                for (const r of MD_INLINE) {
-                    const m = r.re.exec(texto);
-                    if (m && (!melhor || m.index < melhor.m.index)) melhor = { r, m };
-                }
-                if (!melhor) { pai.append(texto); return; }
-                const { r, m } = melhor;
-                if (m.index) pai.append(texto.slice(0, m.index));
-                const e = document.createElement(r.tag);
-                if (r.tag === 'a') {
-                    e.href = r.auto ? m[0] : m[2]; e.target = '_blank'; e.rel = 'noopener noreferrer';
-                    if (r.auto) e.textContent = m[0]; else mdInline(m[1], e);
-                } else if (r.cru) e.textContent = m[1];
-                else mdInline(m[1] ?? m[2], e);
-                pai.append(e);
-                texto = texto.slice(m.index + m[0].length);
-            }
-        }
-
-        const mdNo = (tag, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; return e; };
-        function mdIniciaBloco(t, prox) {
-            return /^\s*(```|~~~)/.test(t) || /^#{1,6}\s/.test(t) || /^\s{0,3}>/.test(t) || MD_LISTA.test(t)
-                || /^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(t) || (t.includes('|') && prox !== undefined && MD_TABELA_SEP.test(prox) && prox.includes('-'));
-        }
-
-        // Cada linha leva o seu índice no texto original (i), para que as caixas de tarefa marquem a linha certa.
-        function mdBlocos(L, pai) {
-            let k = 0, m;
-            while (k < L.length) {
-                const t = L[k].t;
-                if (!t.trim()) { k++; continue; }
-                if ((m = /^\s*(```|~~~)/.exec(t))) {
-                    const cerca = m[1], cod = []; k++;
-                    while (k < L.length && !L[k].t.trim().startsWith(cerca)) cod.push(L[k++].t);
-                    k++;
-                    const pre = mdNo('pre', 'md-pre'), c = mdNo('code'); c.textContent = cod.join('\n'); pre.append(c); pai.append(pre);
-                    continue;
-                }
-                if ((m = /^(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/.exec(t))) {
-                    const hd = mdNo('h' + m[1].length, 'md-h'); mdInline(m[2], hd); pai.append(hd); k++;
-                    continue;
-                }
-                if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(t)) { pai.append(mdNo('hr', 'md-hr')); k++; continue; }
-                if (/^\s{0,3}>/.test(t)) {
-                    const q = [];
-                    while (k < L.length && /^\s{0,3}>/.test(L[k].t)) { q.push({ t: L[k].t.replace(/^\s{0,3}>\s?/, ''), i: L[k].i }); k++; }
-                    const bq = mdNo('blockquote', 'md-quote'); mdBlocos(q, bq); pai.append(bq);
-                    continue;
-                }
-                if (t.includes('|') && k + 1 < L.length && MD_TABELA_SEP.test(L[k + 1].t) && L[k + 1].t.includes('-')) {
-                    const celulas = s => s.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
-                    const alinh = celulas(L[k + 1].t).map(c => c.startsWith(':') && c.endsWith(':') ? 'center' : c.endsWith(':') ? 'right' : '');
-                    const linhaTabela = (cels, tag) => {
-                        const tr = mdNo('tr');
-                        cels.forEach((c, j) => { const x = mdNo(tag); if (alinh[j]) x.style.textAlign = alinh[j]; mdInline(c, x); tr.append(x); });
-                        return tr;
-                    };
-                    const tb = mdNo('table', 'md-tabela'), cab = mdNo('thead'), corpo = mdNo('tbody');
-                    cab.append(linhaTabela(celulas(t), 'th')); k += 2;
-                    while (k < L.length && L[k].t.trim() && L[k].t.includes('|')) corpo.append(linhaTabela(celulas(L[k++].t), 'td'));
-                    tb.append(cab, corpo);
-                    const rolagem = mdNo('div', 'overflow-x-auto'); rolagem.append(tb); pai.append(rolagem);
-                    continue;
-                }
-                if (MD_LISTA.test(t)) {
-                    const itens = [];
-                    while (k < L.length && MD_LISTA.test(L[k].t)) itens.push(L[k++]);
-                    mdLista(itens, pai);
-                    continue;
-                }
-                // Parágrafo: notas são texto livre, então uma quebra de linha simples é preservada.
-                const p = mdNo('p', 'md-p');
-                mdInline(t.trim(), p); k++;
-                while (k < L.length && L[k].t.trim() && !mdIniciaBloco(L[k].t, L[k + 1]?.t)) { p.append(mdNo('br')); mdInline(L[k++].t.trim(), p); }
-                pai.append(p);
-            }
-        }
-
-        function mdLista(itens, pai) {
-            const pilha = [];   // { nivel, lista, ultimo }
-            itens.forEach(({ t, i }) => {
-                const [, esp, marca, resto] = MD_LISTA.exec(t);
-                const nivel = esp.replace(/\t/g, '    ').length;
-                while (pilha.length && nivel < pilha[pilha.length - 1].nivel) pilha.pop();
-                let topo = pilha[pilha.length - 1];
-                if (!topo || nivel > topo.nivel) {
-                    const lista = mdNo(/\d/.test(marca) ? 'ol' : 'ul', 'md-lista');
-                    if (topo) topo.ultimo.append(lista); else pai.append(lista);
-                    topo = { nivel, lista, ultimo: null }; pilha.push(topo);
-                }
-                const li = mdNo('li'), tarefa = /^\[( |x|X)\]\s+(.*)$/.exec(resto);
-                if (tarefa) {
-                    li.className = 'md-tarefa';
-                    const cb = mdNo('input'); cb.type = 'checkbox'; cb.checked = tarefa[1] !== ' '; cb.dataset.linha = i;
-                    const texto = mdNo('span', cb.checked ? 'md-feito' : ''); mdInline(tarefa[2], texto);
-                    li.append(cb, texto);
-                } else mdInline(resto, li);
-                topo.lista.append(li); topo.ultimo = li;
-            });
-        }
-
-        function mdRender(texto, alvo) {
-            alvo.replaceChildren();
-            mdBlocos(texto.replace(/\r/g, '').split('\n').map((t, i) => ({ t, i })), alvo);
-        }
-
-        // ---------- Texto da nota: livre, em Markdown. Renderizado quando não está em edição ----------
-        const MD_LISTA_ED = /^(\s*)([-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?(.*)$/;
-        function renderTexto() {
-            const n = nota(), ed = $('note-edit'), vista = $('note-view');
-            if (ed.value !== n.texto) ed.value = n.texto;
-            const focado = document.activeElement === ed;
-            const mostrarEditor = focado || !n.texto.trim();
-            ed.classList.toggle('hidden', !mostrarEditor);
-            vista.classList.toggle('hidden', mostrarEditor);
-            $('md-dica').classList.toggle('hidden', !focado);
-            if (mostrarEditor) autoAltura(); else mdRender(n.texto, vista);
-        }
-        function autoAltura() { const ed = $('note-edit'); ed.style.height = 'auto'; ed.style.height = ed.scrollHeight + 'px'; }
-        function abrirEditor(noFim = true) {
-            const ed = $('note-edit');
-            ed.classList.remove('hidden'); $('note-view').classList.add('hidden');
-            ed.focus();
-            if (noFim) ed.setSelectionRange(ed.value.length, ed.value.length);
-        }
-        function inserirNoEditor(txt) {   // execCommand preserva o desfazer (Ctrl+Z); setRangeText é o plano B
-            const ed = $('note-edit');
-            if (!(txt ? document.execCommand('insertText', false, txt) : document.execCommand('delete'))) {
-                ed.setRangeText(txt, ed.selectionStart, ed.selectionEnd, 'end'); ed.dispatchEvent(new Event('input'));
-            }
-        }
-        function adicionarTopico() {   // botão "item de lista" do dock
-            abrirEditor();
-            const v = $('note-edit').value;
-            inserirNoEditor((!v || v.endsWith('\n') ? '' : '\n') + '- ');
-        }
-        function alternarTarefa(linha) {
-            const n = nota(), ls = n.texto.split('\n');
-            ls[linha] = ls[linha].replace(/\[( |x|X)\]/, (_, c) => c === ' ' ? '[x]' : '[ ]');
-            n.texto = ls.join('\n'); salvar(); renderTexto();
-        }
-
-        $('note-view').addEventListener('click', e => {
-            const cb = e.target.closest('input[type=checkbox]');
-            if (cb) return alternarTarefa(+cb.dataset.linha);
-            if (e.target.closest('a')) return;
-            abrirEditor();
+        // ---------- Texto da nota: Markdown formatado enquanto se digita (static/editor-nota.js) ----------
+        const editorNota = EditorNota.criar($('note-view'), {
+            placeholder: 'Escreva livremente. Markdown funciona: # título, **negrito**, - lista, [ ] tarefa',
+            aoMudar: (texto, id) => { const n = state.notes.find(x => x.id === id); if (n) { n.texto = texto; salvar(); } },
+            aoFocar: () => $('md-dica').classList.remove('hidden'),
+            aoSair: () => $('md-dica').classList.add('hidden'),
         });
-        $('note-edit').addEventListener('focus', renderTexto);
-        $('note-edit').addEventListener('blur', renderTexto);
-        $('note-edit').addEventListener('input', e => { nota().texto = e.target.value; salvar(); autoAltura(); });
-        $('note-edit').addEventListener('keydown', e => {
-            const ed = e.target, ini = ed.selectionStart, fim = ed.selectionEnd, v = ed.value;
-            if (e.isComposing) return;
-            const inicioLinha = v.lastIndexOf('\n', ini - 1) + 1;
-            const fimLinha = (x => x < 0 ? v.length : x)(v.indexOf('\n', ini));
-            const linha = v.slice(inicioLinha, fimLinha), item = MD_LISTA_ED.exec(linha);
-            const sel = (a, b) => ed.setSelectionRange(a, b);
-
-            if (e.key === 'Escape') { ed.blur(); return; }
-
-            // Enter dentro de uma lista continua a lista; em item vazio, encerra
-            if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && ini === fim && item
-                && ini - inicioLinha >= linha.length - item[4].length) {
-                e.preventDefault();
-                if (!item[4].trim()) { sel(inicioLinha, fimLinha); inserirNoEditor(''); return; }
-                const proximo = /\d/.test(item[2]) ? (parseInt(item[2]) + 1) + item[2].slice(-1) : item[2];
-                inserirNoEditor('\n' + item[1] + proximo + ' ' + (item[3] ? '[ ] ' : ''));
-                return;
-            }
-            // Tab / Shift+Tab recuam e avançam itens de lista
-            if (e.key === 'Tab' && item && !e.ctrlKey && !e.metaKey && !e.altKey) {
-                e.preventDefault();
-                if (e.shiftKey) {
-                    const tirar = Math.min(2, item[1].length);
-                    if (tirar) { sel(inicioLinha, inicioLinha + tirar); inserirNoEditor(''); sel(Math.max(inicioLinha, ini - tirar), Math.max(inicioLinha, fim - tirar)); }
-                } else { sel(inicioLinha, inicioLinha); inserirNoEditor('  '); sel(ini + 2, fim + 2); }
-                return;
-            }
-            // Atalhos de formatação (Ctrl+B / Ctrl+I / Ctrl+K)
-            if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
-                const k = e.key.toLowerCase(), trecho = v.slice(ini, fim);
-                if (k === 'b' || k === 'i') {
-                    e.preventDefault();
-                    const marca = k === 'b' ? '**' : '*';
-                    inserirNoEditor(marca + trecho + marca); sel(ini + marca.length, ini + marca.length + trecho.length);
-                } else if (k === 'k') {
-                    e.preventDefault();
-                    inserirNoEditor(`[${trecho}](https://)`);
-                    sel(ini + trecho.length + 3, ini + trecho.length + 11);
-                }
-            }
-        });
+        function renderTexto() { const n = nota(); editorNota.definir(n.texto, n.id); }
+        function abrirEditor(noFim = true) { editorNota.focar(noFim); }
+        function adicionarTopico() { editorNota.topico(); }   // botão "item de lista" do dock
 
         // Texto provisório (sem locutor) da gravação em andamento ou do trabalho em curso. Só em memória: nunca vai para
         // `nota.falas`, não é salvo e some quando o texto final chega. Os tempos são relativos à gravação; a nota os desloca.
@@ -1242,7 +1045,7 @@
         }
         function alternarMenu() { state.menu = !state.menu; salvar(); aplicarMenu(); }
         document.addEventListener('keydown', e => {
-            if (e.target.id === 'note-edit' || e.target.id === 'chat-input') return;   // no texto da nota, Ctrl+B é negrito
+            if (e.target.closest?.('#note-view') || e.target.id === 'chat-input') return;   // no texto da nota, Ctrl+B é negrito
             if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); alternarMenu(); }
         });
 
@@ -1769,7 +1572,7 @@
                 const r = await fetch('/api/controle/iniciar-tela', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ titulo: 'Gravação ' + hh }) });
                 if (!r.ok) {
                     const j = await r.json().catch(() => ({}));
-                    aviso({ 'ja-gravando': 'Já há uma gravação em andamento', 'tela-gravando': 'Há uma gravação em andamento', microfone: 'Microfone indisponível', 'captura-indisponivel': 'Captura indisponível neste computador' }[j.motivo] || 'Não consegui iniciar a gravação', true);
+                    aviso({ 'ja-gravando': 'Já há uma gravação em andamento', 'tela-gravando': 'Há uma gravação em andamento', microfone: 'Nenhum microfone com som', 'captura-indisponivel': 'Captura indisponível neste computador' }[j.motivo] || 'Não consegui iniciar a gravação', true);
                     return;
                 }
             } catch (e) { console.warn(e); aviso('Aveia fora do ar', true); return; }
@@ -2749,7 +2552,8 @@
                 clearInterval(timerRec);
                 timerRec = setInterval(() => { if (emGravacao()) $('rec-label').textContent = fmt(decorrido()); }, 250);
                 renderizar(); mostrarCanaisAuto(p); mostrarDock(); abrirChat();
-                aviso('Gravando: ' + n.titulo);
+                const doMic = (p.avisos || []).filter(x => /^(Microfone|Sem som)/.test(x));   // aparelho sem som: diz qual e o que passou a valer
+                aviso(doMic.length ? doMic.join(' ') : 'Gravando: ' + n.titulo, !!doMic.length);
             } catch (e) { console.warn('Não consegui assumir a gravação automática', e); }
             finally { autoTentando = false; }
         }
